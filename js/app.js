@@ -3,6 +3,8 @@
   'use strict';
   const C = window.CSTR, fmt = C.fmt, $ = (id) => document.getElementById(id);
 
+  const TYPES = Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label]);
+  const NUMERIC_SELECTS = ['res', 'impCount'];
   const GROUPS = [
     ['Tank', [
       ['tankD', 'Diameter T', 'm', 0.1, 20, 0.05],
@@ -14,15 +16,27 @@
       ['baffleGap', 'Wall gap', '% T', 0, 5, 0.5],
     ]],
     ['Agitator', [
-      ['impType', 'Impeller', 'select', Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label])],
+      ['impCount', 'Impellers on shaft', 'select', [[1, 'Single impeller'], [2, 'Dual impellers']]],
+      ['rpm', 'Shaft speed', 'rpm', 1, 3000, 1],
+    ]],
+    ['Impeller', [
+      ['impType', 'Type', 'select', TYPES],
       ['impD', 'Diameter D', 'm', 0.02, 18, 0.01],
       ['impC', 'Off-bottom clearance', 'm', 0.01, 40, 0.01],
       ['impBlades', 'Blades', '', 1, 12, 1],
       ['impWD', 'Blade width', '× D', 0.05, 0.5, 0.01],
       ['impAngle', 'Blade angle', '°', 10, 90, 1],
       ['impDir', 'Pumping', 'select', [['down', 'Down'], ['up', 'Up']]],
-      ['rpm', 'Speed', 'rpm', 1, 3000, 1],
-    ]],
+    ], 'lower'],
+    ['Upper impeller', [
+      ['imp2Type', 'Type', 'select', TYPES],
+      ['imp2D', 'Diameter', 'm', 0.02, 18, 0.01],
+      ['imp2C', 'Height above bottom', 'm', 0.01, 40, 0.01],
+      ['imp2Blades', 'Blades', '', 1, 12, 1],
+      ['imp2WD', 'Blade width', '× D', 0.05, 0.5, 0.01],
+      ['imp2Angle', 'Blade angle', '°', 10, 90, 1],
+      ['imp2Dir', 'Pumping', 'select', [['down', 'Down'], ['up', 'Up']]],
+    ], 'upper'],
     ['Fluid', [
       ['mu', 'Viscosity', 'mPa·s', 0.1, 1e6, 0.1],
       ['rho', 'Density', 'kg/m³', 500, 3000, 10],
@@ -45,8 +59,9 @@
 
   function buildForm() {
     const host = $('fields');
-    for (const [title, fields] of GROUPS) {
+    for (const [title, fields, key] of GROUPS) {
       const fs = document.createElement('fieldset');
+      if (key) fs.id = 'fs_' + key;
       fs.innerHTML = `<legend>${title}</legend>`;
       for (const f of fields) {
         const [id, label, unit] = f, isSel = unit === 'select';
@@ -61,24 +76,30 @@
       host.appendChild(fs);
     }
   }
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; syncAngle(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; syncAngle(); syncDual(); }
   function readForm() {
     const p = {};
     let bad = null;
     for (const f of FIELDS) {
       const el = $('p_' + f.id), wrap = el.closest('.fld');
       wrap.classList.remove('bad');
-      if (f.isSel) { p[f.id] = f.id === 'res' ? +el.value : el.value; continue; }
+      if (f.isSel) { p[f.id] = NUMERIC_SELECTS.includes(f.id) ? +el.value : el.value; continue; }
       const v = parseFloat(el.value);
+      if (el.closest('fieldset').hidden) { p[f.id] = isFinite(v) ? v : C.DEFAULTS[f.id]; continue; }
       if (!isFinite(v) || v < f.min || v > f.max) { wrap.classList.add('bad'); bad = bad || `${f.label} must be between ${f.min} and ${f.max}.`; }
       p[f.id] = v;
     }
     if (bad) throw new Error(bad);
     return p;
   }
+  // the pumping direction only matters for pitched blades
   function syncAngle() {
-    const radial = C.IMPELLERS[$('p_impType').value].angle === 90;
-    $('p_impDir').closest('.fld').hidden = radial && +$('p_impAngle').value >= 90;
+    for (const pre of ['imp', 'imp2']) $(`p_${pre}Dir`).closest('.fld').hidden = +$(`p_${pre}Angle`).value >= 90;
+  }
+  function syncDual() {
+    const dual = $('p_impCount').value === '2';
+    $('fs_upper').hidden = !dual;
+    $('fs_lower').querySelector('legend').textContent = dual ? 'Lower impeller' : 'Impeller';
   }
 
   // ---------- state
@@ -257,21 +278,34 @@
   }
 
   function renderKpis(r) {
-    const g = r.g, hy = r.hydro, imp = g.imp, sus = r.suspension;
+    const g = r.g, hy = r.hydro, sus = r.suspension, ims = hy.impellers;
+    const pumpNote = g.dual
+      ? `sum of both · N<sub>q</sub> ${ims.map((m) => fmt(m.Nq)).join(' / ')} (lower / upper)`
+      : `N<sub>q</sub> ${fmt(hy.Nq)} (typical ${ims[0].typNq})`;
     const tiles = [
       ['Reynolds number', fmt(g.Re), hy.regime + ', tip speed ' + fmt(g.tip) + ' m/s'],
-      ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', `N<sub>p</sub> ${fmt(hy.Np)} (typical ${imp.np}) · ${fmt(hy.pv)} W/m³`],
-      ['Impeller pumping', fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', `N<sub>q</sub> ${fmt(hy.Nq)} (typical ${imp.nq})`],
-      ['Circulation time', fmtTime(hy.tCirc), hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville)` : `peak speed ${fmt(hy.speedMax)} m/s`],
+      ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', `N<sub>p</sub> ${g.dual ? 'total ' : ''}${fmt(hy.Np)} (typical ${fmt(hy.typNp, 2)}) · ${fmt(hy.pv)} W/m³`],
+      ['Impeller pumping', fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', pumpNote],
+      ['Circulation time', fmtTime(hy.tCirc), hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
       ['Residence time τ', g.Q > 0 ? fmtTime(g.tau) : 'Batch', g.Q > 0 ? `V ${fmt(g.V)} m³ · ${fmt(g.tau / hy.tCirc, 2)} turnovers` : `V ${fmt(g.V)} m³`],
       ['Solids', `<span class="pill ${sus.level}">${r.settling.Njs > 0 ? 'N/N<sub>js</sub> ' + fmt(r.settling.ratio) : sus.level === 'none' ? 'None' : 'OK'}</span>`, sus.label],
     ];
     $('kpis').innerHTML = tiles.map((t) => `<div class="kpi"><span class="k">${t[0]}</span><span class="v">${t[1]}</span><span class="s">${t[2]}</span></div>`).join('');
   }
 
+  function renderImpellers(r) {
+    const ims = r.hydro.impellers, pw = (w) => (w >= 1000 ? fmt(w / 1000) + ' kW' : fmt(w) + ' W');
+    const rows = ims.map((m) => `<tr><td>${m.label}</td><td>${m.typeLabel}</td><td class="n">${fmt(m.D)} m</td><td class="n">${fmt(m.C)} m</td><td class="n">${pw(m.power)}</td><td class="n">${fmt(m.Np)} <span class="muted">(${m.typNp})</span></td><td class="n">${fmt(m.Qimp * 3600)} m³/h</td><td class="n">${fmt(m.Nq)} <span class="muted">(${m.typNq})</span></td></tr>`);
+    if (ims.length > 1) {
+      const hy = r.hydro;
+      rows.push(`<tr><td><b>Shaft total</b></td><td></td><td class="n"></td><td class="n"></td><td class="n"><b>${pw(hy.power)}</b></td><td class="n">${fmt(hy.Np)} <span class="muted">(${fmt(hy.typNp, 2)})</span></td><td class="n"></td><td class="n"></td></tr>`);
+    }
+    $('tblImp').innerHTML = '<thead><tr><th>Impeller</th><th>Type</th><th class="n">Diameter</th><th class="n">Height</th><th class="n">Power</th><th class="n">N<sub>p</sub> (typical)</th><th class="n">Pumping</th><th class="n">N<sub>q</sub> (typical)</th></tr></thead><tbody>' + rows.join('') + '</tbody>';
+  }
+
   function renderAll() {
     if (!result) return;
-    renderKpis(result); drawMaps(); renderRtd(result); renderSolids(result);
+    renderKpis(result); drawMaps(); renderImpellers(result); renderRtd(result); renderSolids(result);
   }
 
   // ---------- run
@@ -304,7 +338,7 @@
       setBusy(false);
       renderAll();
       const g = r.g;
-      $('statusText').innerHTML = `Solved in ${fmt(r.wallSeconds, 2)} s · grid ${g.Nr} × ${g.Nz} · ${r.flow.steps.toLocaleString('en-US')} time steps · ` + (r.flow.converged ? 'flow converged' : '<span class="err">flow still drifting at the time limit; results are a time average</span>');
+      $('statusText').innerHTML = `Solved in ${fmt(r.wallSeconds, 2)} s · grid ${g.Nr} × ${g.Nz} · ${r.flow.steps.toLocaleString('en-US')} time steps · ` + (r.flow.converged ? (r.flow.unsteady ? 'flow statistically steady (oscillating loops, time-averaged)' : 'flow converged') : '<span class="err">flow still drifting at the time limit; results are a time average</span>');
     } catch (e) {
       setBusy(false);
       if (e.message === 'cancelled') { $('statusText').textContent = 'Run cancelled.'; if (result) drawMaps(); }
@@ -319,12 +353,15 @@
   $('reset').addEventListener('click', () => { setForm(C.DEFAULTS); markStale(); });
   function markStale() { let s = null; try { s = JSON.stringify(readForm()); } catch (e) { s = ''; } $('stale').hidden = running || s === lastParams; }
   $('form').addEventListener('input', markStale);
-  $('p_impType').addEventListener('change', () => {
-    const im = C.IMPELLERS[$('p_impType').value];
-    $('p_impBlades').value = im.blades; $('p_impWD').value = im.wd; $('p_impAngle').value = im.angle;
-    syncAngle(); markStale();
-  });
-  $('p_impAngle').addEventListener('input', syncAngle);
+  for (const pre of ['imp', 'imp2']) {
+    $(`p_${pre}Type`).addEventListener('change', () => {
+      const im = C.IMPELLERS[$(`p_${pre}Type`).value];
+      $(`p_${pre}Blades`).value = im.blades; $(`p_${pre}WD`).value = im.wd; $(`p_${pre}Angle`).value = im.angle;
+      syncAngle(); markStale();
+    });
+    $(`p_${pre}Angle`).addEventListener('input', syncAngle);
+  }
+  $('p_impCount').addEventListener('change', () => { syncDual(); markStale(); });
   let rz = 0;
   const redraw = () => { clearTimeout(rz); rz = setTimeout(() => { if (result && !running) renderAll(); }, 120); };
   window.addEventListener('resize', redraw);

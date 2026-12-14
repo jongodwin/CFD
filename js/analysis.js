@@ -95,16 +95,28 @@
   function hydro(f) {
     const { Nr, Nz, rc, rf, u, w, v, g } = f, NU = Nr + 1, dr = g.dr, dz = g.dz;
     const out = {};
+    // per impeller: power from torque, discharge flow out of the swept volume
+    out.impellers = g.imps.map((m, k) => {
+      const fi = f.imps[k];
+      let q = 0;
+      for (let j = fi.jLo; j < fi.jHi; j++) { const x = u[j * NU + fi.iTip]; if (x > 0) q += x * rf[fi.iTip] * dz; }
+      for (let i = 0; i < fi.iTip; i++) {
+        const a = rc[i] * dr, wt = w[fi.jHi * Nr + i], wb = w[fi.jLo * Nr + i];
+        if (wt > 0) q += wt * a;
+        if (wb < 0) q -= wb * a;
+      }
+      const power = Math.max(0, fi.torque * g.omega * g.rho), Qimp = 2 * Math.PI * q;
+      return {
+        label: m.label, typeLabel: m.imp.label, D: m.D, C: m.C, power, Qimp,
+        Np: power / (g.rho * Math.pow(g.N, 3) * Math.pow(m.D, 5)), Nq: Qimp / (g.N * Math.pow(m.D, 3)),
+        typNp: m.imp.np, typNq: m.imp.nq,
+      };
+    });
     out.power = Math.max(0, f.torque * g.omega * g.rho);
+    // overall power number referred to the lower impeller diameter
     out.Np = out.power / (g.rho * Math.pow(g.N, 3) * Math.pow(g.D, 5));
-    let q = 0;
-    for (let j = f.jLo; j < f.jHi; j++) { const x = u[j * NU + f.iTip]; if (x > 0) q += x * rf[f.iTip] * dz; }
-    for (let i = 0; i < f.iTip; i++) {
-      const a = rc[i] * dr, wt = w[f.jHi * Nr + i], wb = w[f.jLo * Nr + i];
-      if (wt > 0) q += wt * a;
-      if (wb < 0) q -= wb * a;
-    }
-    out.Qimp = 2 * Math.PI * q;
+    out.typNp = out.impellers.reduce((a, m) => a + m.typNp * Math.pow(m.D / g.D, 5), 0);
+    out.Qimp = out.impellers.reduce((a, m) => a + m.Qimp, 0);
     out.Nq = out.Qimp / (g.N * Math.pow(g.D, 3));
     // stream function at grid nodes: psi = integral of r*w dr
     const psi = new Float64Array((Nr + 1) * (Nz + 1));

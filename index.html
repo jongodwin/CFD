@@ -139,6 +139,8 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
         <h2>Flow field</h2>
         <p class="lede">Time-averaged velocities on a vertical cut through the tank axis. Lines follow the in-plane flow paths; arrowheads show direction. Hover a map for local values.</p>
         <div class="figs" id="figs"></div>
+        <h3>Impeller performance</h3>
+        <div class="tblwrap"><table id="tblImp"></table></div>
       </section>
 
       <section id="secRtd">
@@ -178,10 +180,11 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
           <summary>What is solved, and what is inferred</summary>
           <ul>
             <li><b>Flow.</b> Incompressible Navier–Stokes with swirl on a 2-D axisymmetric (r, z) grid: van Leer advection, projection method with a direct pressure solve, mixing-length eddy viscosity and a power-law wall function. The liquid surface is flat and free-slip; the tank bottom is flat.</li>
-            <li><b>Impeller and baffles.</b> Blades are a blade-element momentum source in the swept volume, so radial or axial pumping follows from blade angle and rotation. Baffles are a drag on swirl in the annulus they occupy. Blade-to-blade and baffle-to-baffle detail, trailing vortices and surface vortexing are averaged out. Power and pumping numbers come from the solved field and typically land within about 30% of published values.</li>
+            <li><b>Impeller and baffles.</b> Blades are a blade-element momentum source in the swept volume, so radial or axial pumping follows from blade angle and rotation. With dual impellers each one is its own source on the shared shaft, so their interaction (merging or separate circulation loops) comes out of the solved flow. Baffles are a drag on swirl in the annulus they occupy. Blade-to-blade and baffle-to-baffle detail, trailing vortices and surface vortexing are averaged out. Power and pumping numbers come from the solved field and typically land within about 30% of published values.</li>
             <li><b>Feed and outlet.</b> In an axisymmetric model the feed is a ring at the liquid surface and a side outlet is a slot around the wall, so feed-jet momentum is understated.</li>
             <li><b>RTD and age.</b> A tracer step is transported on the frozen mean flow with turbulent diffusivity ν<sub>t</sub>/0.8 (first-order upwind, implicit in time). The mean of the simulated distribution is checked against V/Q.</li>
-            <li><b>Solids.</b> Particles are not tracked. Terminal velocity uses Schiller–Naumann drag, hindered settling uses Richardson–Zaki, and the concentration map is a drift-flux balance (settling against turbulent dispersion) at the stated loading. The just-suspended speed is Zwietering's correlation with a geometry constant S estimated from impeller type, D/T and clearance. Solids do not feed back on the liquid flow.</li>
+            <li><b>Solids.</b> Particles are not tracked. Terminal velocity uses Schiller–Naumann drag, hindered settling uses Richardson–Zaki, and the concentration map is a drift-flux balance (settling against turbulent dispersion) at the stated loading. The just-suspended speed is Zwietering's correlation with a geometry constant S estimated from impeller type, D/T and clearance; with dual impellers it uses the lower impeller, which governs off-bottom suspension. Solids do not feed back on the liquid flow.</li>
+            <li><b>Dual impellers.</b> The Grenville blend time uses total shaft power referred to the lower impeller diameter, an approximation for multi-impeller shafts. Summed pumping counts flow that passes through both impellers twice.</li>
             <li><b>Use.</b> Screening and comparison of design options. Confirm critical designs with 3-D CFD or tests.</li>
           </ul>
         </details>

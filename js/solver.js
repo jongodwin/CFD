@@ -25,6 +25,8 @@
     tankD: 1.0, tankH: 1.0,
     baffleN: 4, baffleW: 10, baffleGap: 1.5,
     impType: 'pbt', impD: 0.4, impC: 0.25, impBlades: 4, impWD: 0.2, impAngle: 45, impDir: 'down', rpm: 150,
+    impCount: 1,
+    imp2Type: 'pbt', imp2D: 0.4, imp2C: 0.65, imp2Blades: 4, imp2WD: 0.2, imp2Angle: 45, imp2Dir: 'down',
     mu: 1.0, rho: 1000,
     flow: 2.0, inletPos: 0.7, outlet: 'bottom',
     dp: 150, rhoS: 2650, wt: 10,
@@ -39,15 +41,27 @@
     g.H = p.tankH;
     g.T = p.tankD;
     if (!(g.R > 0 && g.H > 0)) throw new Error('Tank diameter and liquid height must be positive.');
-    g.D = p.impD;
-    if (!(g.D > 0.1 * g.T && g.D <= 0.9 * g.T)) throw new Error('Impeller diameter must be between 10% and 90% of the tank diameter.');
-    g.imp = IMPELLERS[p.impType] || IMPELLERS.rushton;
-    g.beta = (Math.min(90, Math.max(10, p.impAngle)) * Math.PI) / 180;
-    g.nBlades = Math.max(1, Math.round(p.impBlades));
-    g.Wblade = p.impWD * g.D;
-    g.Wproj = g.Wblade * Math.sin(g.beta);
-    g.C = p.impC;
-    if (!(g.C - g.Wproj / 2 > 0 && g.C + g.Wproj / 2 < g.H)) throw new Error('Impeller clearance places the blades outside the liquid. Keep it between the tank bottom and the liquid surface.');
+    // impellers on the shaft, bottom first; g.D, g.C, g.imp ... describe the lower one
+    const mkImp = (key, label, type, D, C, blades, wd, angle, dir) => {
+      const name = label.toLowerCase();
+      if (!(D > 0.1 * g.T && D <= 0.9 * g.T)) throw new Error(`The ${name} diameter must be between 10% and 90% of the tank diameter.`);
+      const imp = IMPELLERS[type] || IMPELLERS.rushton, beta = (Math.min(90, Math.max(10, angle)) * Math.PI) / 180;
+      const Wblade = wd * D, Wproj = Wblade * Math.sin(beta);
+      if (!(C - Wproj / 2 > 0 && C + Wproj / 2 < g.H)) throw new Error(`The ${name} position places its blades outside the liquid. Keep it between the tank bottom and the liquid surface.`);
+      return { key, label, type, imp, D, C, beta, nBlades: Math.max(1, Math.round(blades)), Wblade, Wproj, dirSign: dir === 'up' ? 1 : -1, rHub: imp.hub * D, rTip: D / 2, zLo: C - Wproj / 2, zHi: C + Wproj / 2 };
+    };
+    const dual = Math.round(p.impCount) === 2;
+    g.imps = [mkImp('lower', dual ? 'Lower impeller' : 'Impeller', p.impType, p.impD, p.impC, p.impBlades, p.impWD, p.impAngle, p.impDir)];
+    if (dual) {
+      const up = mkImp('upper', 'Upper impeller', p.imp2Type, p.imp2D, p.imp2C, p.imp2Blades, p.imp2WD, p.imp2Angle, p.imp2Dir);
+      if (!(up.C > g.imps[0].C)) throw new Error('The upper impeller must sit higher on the shaft than the lower impeller.');
+      if (!(up.zLo > g.imps[0].zHi)) throw new Error('The two impellers overlap. Increase the spacing between them.');
+      g.imps.push(up);
+    }
+    g.dual = dual;
+    const lo = g.imps[0];
+    g.D = lo.D; g.imp = lo.imp; g.beta = lo.beta; g.nBlades = lo.nBlades; g.Wblade = lo.Wblade; g.Wproj = lo.Wproj; g.C = lo.C; g.dirSign = lo.dirSign;
+    g.Dmax = Math.max(...g.imps.map((m) => m.D));
     g.N = p.rpm / 60;
     if (!(g.N > 0)) throw new Error('Agitator speed must be greater than zero.');
     g.omega = 2 * Math.PI * g.N;
@@ -59,19 +73,18 @@
     g.V = Math.PI * g.R * g.R * g.H;
     g.tau = g.Q > 0 ? g.V / g.Q : Infinity;
     g.Re = (g.N * g.D * g.D) / g.nu;
-    g.tip = Math.PI * g.N * g.D;
+    g.tip = Math.PI * g.N * g.Dmax;
     g.nBaf = Math.max(0, Math.round(p.baffleN));
     g.bafW = (p.baffleW / 100) * g.T;
     g.bafGap = (p.baffleGap / 100) * g.T;
-    if (g.nBaf > 0 && g.bafW + g.bafGap > 0.5 * (g.T - g.D)) throw new Error('Baffles collide with the impeller. Reduce baffle width or impeller diameter.');
-    g.dirSign = p.impDir === 'up' ? 1 : -1;
+    if (g.nBaf > 0 && g.bafW + g.bafGap > 0.5 * (g.T - g.Dmax)) throw new Error('Baffles collide with the impeller. Reduce baffle width or impeller diameter.');
 
     const Nr = Math.max(16, Math.round(p.res));
     // Nz is a power of two (fast cosine transform); cells stay within ~1.4:1 aspect ratio
     const Nz = Math.max(16, Math.min(256, Math.pow(2, Math.round(Math.log2((Nr * g.H) / g.R)))));
     g.Nr = Nr; g.Nz = Nz; g.dr = g.R / Nr; g.dz = g.H / Nz;
     // a-priori turnover time used to size the run
-    g.tTurn = g.V / (0.8 * g.N * Math.pow(g.D, 3));
+    g.tTurn = g.V / (0.8 * g.N * g.imps.reduce((a, m) => a + Math.pow(m.D, 3), 0));
     return g;
   };
 
@@ -163,22 +176,25 @@
 
     // ---- impeller and baffle source masks
     const cover = (lo, hi, a, b) => Math.max(0, Math.min(hi, b) - Math.max(lo, a));
-    this.impA = new Float64Array(nc); // blade area per unit volume / C_d-weighted
-    const rHub = g.imp.hub * g.D, rTip = g.D / 2;
-    const zLo = g.C - g.Wproj / 2, zHi = g.C + g.Wproj / 2;
-    this.impCells = [];
-    for (let j = 0; j < Nz; j++) {
-      const fz = cover(j * dz, (j + 1) * dz, zLo, zHi) / dz;
-      if (fz <= 0) continue;
-      for (let i = 0; i < Nr; i++) {
-        const fr = cover(this.rf[i], this.rf[i + 1], rHub, rTip) / dr;
-        if (fr <= 0) continue;
-        this.impA[j * Nr + i] = (g.nBlades * fz * fr) / (2 * Math.PI * this.rc[i] * Math.sin(g.beta));
-        this.impCells.push(j * Nr + i);
+    // per impeller: swept cells, blade area per unit volume, blade-normal direction, swept-volume bounds
+    this.imps = g.imps.map((m) => {
+      const cells = [], area = [];
+      for (let j = 0; j < Nz; j++) {
+        const fz = cover(j * dz, (j + 1) * dz, m.zLo, m.zHi) / dz;
+        if (fz <= 0) continue;
+        for (let i = 0; i < Nr; i++) {
+          const fr = cover(this.rf[i], this.rf[i + 1], m.rHub, m.rTip) / dr;
+          if (fr <= 0) continue;
+          cells.push(j * Nr + i);
+          area.push((m.nBlades * fz * fr) / (2 * Math.PI * this.rc[i] * Math.sin(m.beta)));
+        }
       }
-    }
-    this.nTh = Math.sin(g.beta);
-    this.nZ = g.dirSign * Math.cos(g.beta);
+      const jLo = Math.max(0, Math.min(Nz - 1, Math.floor(m.zLo / dz + 0.5)));
+      return {
+        cells, area, cd: m.imp.cd, nTh: Math.sin(m.beta), nZ: m.dirSign * Math.cos(m.beta), torque: 0,
+        iTip: Math.max(1, Math.min(Nr - 1, Math.round(m.rTip / dr))), jLo, jHi: Math.max(jLo + 1, Math.min(Nz, Math.floor(m.zHi / dz + 0.5))),
+      };
+    });
     this.bafK = new Float64Array(Nr);
     if (g.nBaf > 0) {
       for (let i = 0; i < Nr; i++) {
@@ -186,14 +202,10 @@
         this.bafK[i] = (0.5 * 1.6 * g.nBaf * fr) / (2 * Math.PI * this.rc[i]);
       }
     }
-    // swept-volume bounds (grid indices) for the pumping number
-    this.iTip = Math.max(1, Math.min(Nr - 1, Math.round(rTip / dr)));
-    this.jLo = Math.max(0, Math.min(Nz - 1, Math.floor(zLo / dz + 0.5)));
-    this.jHi = Math.max(this.jLo + 1, Math.min(Nz, Math.floor(zHi / dz + 0.5)));
 
     // ---- mixing length
     this.lm2 = new Float64Array(nc);
-    const lMax = 0.0154 * g.D + 0.0084 * g.T;
+    const lMax = 0.0154 * g.Dmax + 0.0084 * g.T;
     for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) {
       const d = Math.min(g.R - this.rc[i], (j + 0.5) * dz);
       const l = Math.min(0.41 * d, lMax);
@@ -366,22 +378,28 @@
     this.applyBC(un, wn);
 
     // ---- impeller blades (normal-force drag, point-implicit)
-    const nTh = this.nTh, nZ = this.nZ, om = g.omega, cd = g.imp.cd, impA = this.impA;
-    let torque = 0;
-    for (let q = 0; q < this.impCells.length; q++) {
-      const c = this.impCells[q], i = c % Nr, j = (c / Nr) | 0;
-      const vc = gn[c] / rc[i];
-      const wc = 0.5 * (wn[c] + wn[c + Nr]);
-      const s = (vc - om * rc[i]) * nTh + wc * nZ;
-      const K = 0.5 * cd * impA[c] * Math.abs(s);
-      const ds = s / (1 + dt * K) - s;
-      const dv = ds * nTh, dw = ds * nZ;
-      gn[c] += dv * rc[i];
-      if (j > 0) wn[c] += 0.5 * dw;
-      if (j < Nz - 1) wn[c + Nr] += 0.5 * dw;
-      torque += rc[i] * (dv / dt) * rc[i];
+    const om = g.omega;
+    let torqueAll = 0;
+    for (const m of this.imps) {
+      const nTh = m.nTh, nZ = m.nZ, cd = m.cd, cells = m.cells, area = m.area;
+      let torque = 0;
+      for (let q = 0; q < cells.length; q++) {
+        const c = cells[q], i = c % Nr, j = (c / Nr) | 0;
+        const vc = gn[c] / rc[i];
+        const wc = 0.5 * (wn[c] + wn[c + Nr]);
+        const s = (vc - om * rc[i]) * nTh + wc * nZ;
+        const K = 0.5 * cd * area[q] * Math.abs(s);
+        const ds = s / (1 + dt * K) - s;
+        const dv = ds * nTh, dw = ds * nZ;
+        gn[c] += dv * rc[i];
+        if (j > 0) wn[c] += 0.5 * dw;
+        if (j < Nz - 1) wn[c + Nr] += 0.5 * dw;
+        torque += rc[i] * (dv / dt) * rc[i];
+      }
+      m.torque = torque * 2 * Math.PI * dr * dz;
+      torqueAll += m.torque;
     }
-    this.torque = torque * 2 * Math.PI * dr * dz;
+    this.torque = torqueAll;
     // ---- baffles (drag on swirl)
     if (g.nBaf > 0) {
       const bafK = this.bafK;
@@ -470,7 +488,7 @@
     const tAvg = 1.2 * g.tTurn;
     const maxSteps = 140000;
     const win = 0.25 * g.tTurn;
-    let nextCheck = win, last = null, converged = false, slice = now();
+    let nextCheck = win, last = null, converged = false, unsteady = false, slice = now();
     const hist = [];
     while (s.t < tMax && s.steps < maxSteps) {
       s.step();
@@ -483,6 +501,12 @@
         if (last && s.t >= tMin) {
           const rel = (a, b) => Math.abs(a - b) / (Math.abs(a) + Math.abs(b) + 1e-30);
           if (rel(cur[0], last[0]) < 0.004 && rel(cur[1], last[1]) < 0.004 && rel(cur[2], last[2]) < 0.004) { converged = true; break; }
+          // statistically steady: means over the last two turnovers agree even though snapshots oscillate
+          const n = hist.length;
+          if (n >= 8) {
+            const mean = (k, a, b) => { let m = 0; for (let q = a; q < b; q++) m += hist[q][k]; return m / (b - a); };
+            if ([0, 1, 2].every((k) => rel(mean(k, n - 4, n), mean(k, n - 8, n - 4)) < 0.0075)) { converged = true; unsteady = true; break; }
+          }
         }
         last = cur;
       }
@@ -497,17 +521,19 @@
     const nc = g.Nr * g.Nz;
     const U = new Float64Array(s.u.length), W = new Float64Array(s.w.length), Vt = new Float64Array(nc), NUT = new Float64Array(nc);
     let n = 0, tq = 0;
-    const t0 = s.t, stepCap = s.steps + 30000;
-    while (s.t - t0 < tAvg && s.steps < stepCap) {
+    const tqImp = new Float64Array(s.imps.length);
+    const t0 = s.t, stepCap = s.steps + (unsteady ? 60000 : 30000), tAvgUse = unsteady ? 2 * tAvg : tAvg;
+    while (s.t - t0 < tAvgUse && s.steps < stepCap) {
       s.step();
       const u = s.u, w = s.w, v = s.v, nut = s.nut;
       for (let k = 0; k < u.length; k++) U[k] += u[k];
       for (let k = 0; k < w.length; k++) W[k] += w[k];
       for (let k = 0; k < nc; k++) { Vt[k] += v[k]; NUT[k] += nut[k]; }
       tq += s.torque; n++;
+      for (let q = 0; q < s.imps.length; q++) tqImp[q] += s.imps[q].torque;
       if (now() - slice > 60) {
         if (hooks.cancelled && hooks.cancelled()) throw new Error('cancelled');
-        if (hooks.progress) hooks.progress(0.85 + (0.15 * (s.t - t0)) / tAvg, 'Averaging flow field', s);
+        if (hooks.progress) hooks.progress(0.85 + (0.15 * (s.t - t0)) / tAvgUse, 'Averaging flow field', s);
         await pause();
         slice = now();
       }
@@ -516,6 +542,7 @@
     for (let k = 0; k < U.length; k++) U[k] /= n;
     for (let k = 0; k < W.length; k++) W[k] /= n;
     for (let k = 0; k < nc; k++) { Vt[k] /= n; NUT[k] /= n; }
-    return { g, Nr: g.Nr, Nz: g.Nz, rc: s.rc, rf: s.rf, u: U, w: W, v: Vt, nut: NUT, torque: tq / n, converged, simTime: s.t, steps: s.steps, bc: s.bc, iTip: s.iTip, jLo: s.jLo, jHi: s.jHi };
+    return { g, Nr: g.Nr, Nz: g.Nz, rc: s.rc, rf: s.rf, u: U, w: W, v: Vt, nut: NUT, torque: tq / n, converged, unsteady, simTime: s.t, steps: s.steps, bc: s.bc,
+      imps: s.imps.map((m, q) => ({ torque: tqImp[q] / n, iTip: m.iTip, jLo: m.jLo, jHi: m.jHi })) };
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

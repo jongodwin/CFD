@@ -96,14 +96,15 @@
     const shaft = Math.max(2, 0.02 * g.T * scale);
     ctx.globalAlpha = 0.85;
     ctx.fillRect(cx - shaft / 2, pad.t - 10, shaft, Y(g.C) - pad.t + 10);
-    const zLo = g.C - g.Wproj / 2, zHi = g.C + g.Wproj / 2, rHub = g.imp.hub * g.D;
-    for (const sgn of [-1, 1]) {
-      const xa = cx + sgn * rHub * scale, xb = cx + sgn * (g.D / 2) * scale;
-      ctx.beginPath();
-      if (g.beta > 1.5) ctx.rect(Math.min(xa, xb), Y(zHi), Math.abs(xb - xa), Math.max(2, (zHi - zLo) * scale));
-      else { ctx.moveTo(xa, Y(zHi)); ctx.lineTo(xb, Y(zHi)); ctx.lineTo(xb, Y(zLo)); ctx.lineTo(xa, Y(zLo)); ctx.closePath(); }
-      ctx.globalAlpha = 0.28; ctx.fill(); ctx.globalAlpha = 0.9; ctx.lineWidth = 1.25; ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx, Y(g.C)); ctx.lineTo(xa, Y(g.C)); ctx.lineWidth = Math.max(2, shaft * 0.8); ctx.stroke();
+    for (const m of g.imps) {
+      for (const sgn of [-1, 1]) {
+        const xa = cx + sgn * m.rHub * scale, xb = cx + sgn * m.rTip * scale;
+        ctx.beginPath();
+        if (m.beta > 1.5) ctx.rect(Math.min(xa, xb), Y(m.zHi), Math.abs(xb - xa), Math.max(2, (m.zHi - m.zLo) * scale));
+        else { ctx.moveTo(xa, Y(m.zHi)); ctx.lineTo(xb, Y(m.zHi)); ctx.lineTo(xb, Y(m.zLo)); ctx.lineTo(xa, Y(m.zLo)); ctx.closePath(); }
+        ctx.globalAlpha = 0.28; ctx.fill(); ctx.globalAlpha = 0.9; ctx.lineWidth = 1.25; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(cx, Y(m.C)); ctx.lineTo(xa, Y(m.C)); ctx.lineWidth = Math.max(2, shaft * 0.8); ctx.stroke();
+      }
     }
     ctx.globalAlpha = 1;
     // tank walls, liquid surface
