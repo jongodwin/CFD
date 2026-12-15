@@ -95,7 +95,9 @@
     // draft tube walls
     if (g.dt) {
       ctx.strokeStyle = ink; ctx.lineWidth = 3; ctx.lineCap = 'butt';
-      for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(cx + sgn * g.dt.r * scale, Y(g.dt.zt)); ctx.lineTo(cx + sgn * g.dt.r * scale, Y(g.dt.zb)); ctx.stroke(); }
+      // a stilling well rises through the surface like the tank wall
+      const yTop = g.dt.well ? pad.t - 10 : Y(g.dt.zt);
+      for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(cx + sgn * g.dt.r * scale, yTop); ctx.lineTo(cx + sgn * g.dt.r * scale, Y(g.dt.zb)); ctx.stroke(); }
       ctx.lineWidth = 1;
     }
     // shaft and impeller

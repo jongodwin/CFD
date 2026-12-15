@@ -6,7 +6,7 @@
   const TYPES = Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label]);
   const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount', 'draftTube'];
   // heights that sit at the liquid level follow it when the liquid height changes
-  const LEVEL_LINKED = ['baffleTop', 'out1H', 'out2H'];
+  const LEVEL_LINKED = ['baffleTop', 'out1H', 'out2H', 'dtTop'];
   const GROUPS = [
     ['Tank', [
       ['tankD', 'Diameter T', 'm', 0.1, 20, 0.05],
@@ -91,7 +91,7 @@
     const addHint = (fs, id, text) => { const h = document.createElement('p'); h.className = 'hint'; h.id = id; h.textContent = text; $(fs).appendChild(h); };
     addHint('fs_flow', 'outHint', '');
     addHint('fs_baffles', 'bafHint', 'Heights from the tank floor. A top at the liquid level gives full-height baffles.');
-    addHint('fs_tube', 'tubeHint', 'A thin open-ended tube around the shaft. Leave gaps above and below it for the flow to turn.');
+    addHint('fs_tube', 'tubeHint', 'A thin tube around the shaft, open at the bottom. Set its top at the liquid level to make a stilling well, or lower to leave a gap for the flow to turn.');
   }
   let prevH = null;
   function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); }
@@ -340,7 +340,7 @@
       ['Reynolds number', fmt(g.Re), hy.regime + ', tip speed ' + fmt(g.tip) + ' m/s'],
       ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', `N<sub>p</sub> ${g.dual ? 'total ' : ''}${fmt(hy.Np)} (typical ${fmt(hy.typNp, 2)}) · ${fmt(hy.pv)} W/m³`],
       ['Impeller pumping', fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', pumpNote],
-      ['Circulation time', fmtTime(hy.tCirc), g.dt ? `draft tube carries ${fmt(Math.abs(hy.Qdt) * 3600)} m³/h ${hy.Qdt < 0 ? 'down' : 'up'}` : hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
+      ['Circulation time', fmtTime(hy.tCirc), g.dt ? (Math.abs(hy.Qdt) < 1e-6 * Math.max(hy.Qimp, 1e-9) ? `${g.dt.well ? 'stilling well' : 'draft tube'}: no net flow through it` : `${g.dt.well ? 'stilling well' : 'draft tube'} carries ${fmt(Math.abs(hy.Qdt) * 3600)} m³/h ${hy.Qdt < 0 ? 'down' : 'up'}`) : hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
       ['Residence time τ', g.Q > 0 ? fmtTime(g.tau) : 'Batch', g.Q > 0 ? `V ${fmt(g.V)} m³ · ${fmt(g.tau / hy.tCirc, 2)} turnovers` : `V ${fmt(g.V)} m³`],
       ['Solids', `<span class="pill ${sus.level}">${r.settling.Njs > 0 ? 'N/N<sub>js</sub> ' + fmt(r.settling.ratio) : sus.level === 'none' ? 'None' : 'OK'}</span>`, sus.label],
     ];

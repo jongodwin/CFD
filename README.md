@@ -22,6 +22,7 @@ node test/smoke.js '{"rpm": 200, "impType": "rushton", "impAngle": 90, "impBlade
 node test/smoke.js '{"tankH": 2, "impCount": 2, "imp2C": 1.3}'   # dual impellers
 node test/smoke.js '{"outletCount": 2, "out1H": 0.1, "out2H": 1, "out1Frac": 30}'   # low side outlet + overflow
 node test/smoke.js '{"draftTube": 1, "dtD": 0.5, "dtBot": 0.1, "dtTop": 0.8}'       # draft tube
+node test/smoke.js '{"draftTube": 1, "dtD": 0.5, "dtBot": 0.1, "dtTop": 1.0}'       # stilling well
 node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                              # half-height baffles
 ```
 
@@ -31,7 +32,7 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 |---|---|
 | Tank | diameter, liquid height |
 | Baffles | count (0 = unbaffled), width, wall gap, bottom and top height (part-height baffles) |
-| Draft tube | none, or a draft tube with diameter, bottom height and top height |
+| Draft tube | none, or a draft tube with diameter, bottom height and top height; a top at the liquid level makes it a stilling well open only at the bottom |
 | Agitator | single or dual impellers on one shaft, shaft speed |
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
@@ -70,8 +71,9 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 - Flat bottom, flat free surface, Newtonian liquid, no gas.
 - Power and pumping numbers come from the solved field and typically land within about 30% of
   published values (for example Rushton Np ≈ 4.3 against 5; pitched blade Np ≈ 1.1 against 1.3).
-- Draft tube: its diameter and ends are rounded to the grid. The tube must leave gaps above and below it,
-  and impellers within its height must fit inside it. Blend-time and just-suspended correlations are for
+- Draft tube: its diameter and ends are rounded to the grid. It must leave a gap above the tank floor, and
+  impellers within its height must fit inside it. A top at the liquid level (or within one grid cell of it)
+  makes it a stilling well; the feed must then land clearly inside or outside it. Blend-time and just-suspended correlations are for
   open tanks, so with a draft tube the blend time is not shown and Njs is indicative only.
 - Dual impellers: the just-suspended speed uses the lower impeller, and the blend-time correlation uses total shaft power, which is approximate for multi-impeller shafts.
 - Solids do not feed back on the liquid flow. The Zwietering constant S is estimated from impeller

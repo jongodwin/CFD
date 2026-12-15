@@ -94,12 +94,14 @@
     // draft tube: thin impermeable cylinder, snapped to a radial cell face and to cell rows
     g.dt = null;
     if (Math.round(p.draftTube) === 1) {
-      const iw = Math.round(p.dtD / 2 / g.dr), jw0 = Math.round(p.dtBot / g.dz), jw1 = Math.round(p.dtTop / g.dz);
+      const iw = Math.round(p.dtD / 2 / g.dr), jw0 = Math.round(p.dtBot / g.dz);
+      // a top within a cell of the surface, or above it, runs through the surface: a stilling well open only at the bottom
+      let jw1 = Math.round(Math.min(p.dtTop, g.H) / g.dz);
+      if (jw1 >= Nz - 1) jw1 = Nz;
       if (!(iw >= 3 && iw <= Nr - 3)) throw new Error(`The draft tube diameter must be between ${m3(6 * g.dr)} and ${m3(g.T - 6 * g.dr)} m at this grid.`);
       if (!(p.dtTop > p.dtBot && jw1 - jw0 >= 2)) throw new Error('The draft tube top must be above its bottom.');
       if (jw0 < 2) throw new Error(`Leave at least ${m3(2 * g.dz)} m between the draft tube bottom and the tank floor so liquid can circulate.`);
-      if (jw1 > Nz - 2) throw new Error(`End the draft tube at least ${m3(2 * g.dz)} m below the liquid surface so liquid can circulate.`);
-      const dt = { D: 2 * iw * g.dr, r: iw * g.dr, zb: jw0 * g.dz, zt: jw1 * g.dz, iw, jw0, jw1 };
+      const dt = { D: 2 * iw * g.dr, r: iw * g.dr, zb: jw0 * g.dz, zt: jw1 * g.dz, iw, jw0, jw1, well: jw1 === Nz };
       for (const m of g.imps) {
         if (m.zHi > dt.zb && m.zLo < dt.zt && m.rTip > (iw - 1) * g.dr) {
           throw new Error(`The ${m.label.toLowerCase()} is within the draft tube's height but too wide for it. Use a tube at least ${m3(2 * (m.rTip + g.dr))} m in diameter or a smaller impeller.`);
@@ -107,6 +109,15 @@
       }
       if (g.nBaf > 0 && g.bafTop > dt.zb && g.bafBot < dt.zt && g.bafIn <= (iw + 1) * g.dr) throw new Error('The draft tube touches the baffles. Use a smaller tube or narrower baffles.');
       g.dt = dt;
+    }
+
+    // feed ring on the liquid surface (radial cell range)
+    const wIn = Math.max(2, Math.round(0.06 * Nr));
+    const in0 = Math.max(0, Math.min(Nr - wIn, Math.round(p.inletPos * Nr - wIn / 2)));
+    g.inlet = { i0: in0, i1: in0 + wIn };
+    if (g.Q > 0 && g.dt && g.dt.well) {
+      if (in0 < g.dt.iw && in0 + wIn > g.dt.iw) throw new Error('The feed lands on the stilling-well wall. Move the feed radius inside or outside the tube.');
+      g.dt.feedInside = in0 + wIn <= g.dt.iw;
     }
 
     // side-wall discharge slots: centre height, share of the flow, grid rows
@@ -197,10 +208,8 @@
     this.wTop = new Float64Array(Nr); this.wBot = new Float64Array(Nr); this.uWall = new Float64Array(Nz);
     const bc = (this.bc = { inI0: 0, inI1: 0, outlets: g.outlets });
     if (g.Q > 0) {
-      const wIn = Math.max(2, Math.round(0.06 * Nr));
-      let i0 = Math.round(g.p.inletPos * Nr - wIn / 2);
-      i0 = Math.max(0, Math.min(Nr - wIn, i0));
-      bc.inI0 = i0; bc.inI1 = i0 + wIn;
+      const i0 = g.inlet.i0;
+      bc.inI0 = i0; bc.inI1 = g.inlet.i1;
       const aIn = Math.PI * (this.rf[bc.inI1] ** 2 - this.rf[i0] ** 2);
       for (let i = i0; i < bc.inI1; i++) this.wTop[i] = -g.Q / aIn;
       // prescribed outflow through each slot fixes the flow split
