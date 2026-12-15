@@ -37,7 +37,7 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
 | Through-flow | flow rate, feed radius, one or two side-wall outlets, height of each outlet (equal to the liquid level for an overflow), share of the flow through each |
-| Solids | particle size, particle density, loading |
+| Solids | particle size, particle density, feed solids concentration (the tank loading when there is no through-flow) |
 | Numerics | grid resolution |
 
 ## Outputs
@@ -48,8 +48,10 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
   local mean age, solids concentration. Hover for local values.
 - **RTD**: E(θ) and F(t) against an ideal CSTR, combined and for each outlet, mean and variance, tanks-in-series equivalent,
   breakthrough and t10/t50/t90, early bypass, well-mixed volume fraction.
-- **Solids**: terminal and hindered settling velocity, Zwietering just-suspended speed and N/Njs,
-  axial concentration profile, cloud height, uniformity, bottom build-up, outlet-to-tank concentration ratio for each outlet.
+- **Solids (long-term steady state)**: terminal and hindered settling velocity, Zwietering just-suspended speed
+  and N/Njs; steady tank inventory and solids residence time, settled-bed volume and depth, axial concentration
+  profile, cloud height, uniformity, and each outlet's concentration and share of the solids, with the
+  solids out / solids in balance as a check.
 
 ## Model
 
@@ -60,7 +62,7 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 | Baffles | Drag on swirl in the annulus and height span the baffles occupy. |
 | Draft tube | Thin impermeable cylinder. Zero flow through the wall is enforced exactly with a capacitance-matrix correction to the direct pressure solve; both faces have wall-function friction, and the RTD and solids transport do not cross it. |
 | RTD and mean age (`js/analysis.js`) | Tracer step transported on the frozen mean flow (upwind finite volume, L-stable SDIRK2, banded direct solver). Mean age from a steady solve. |
-| Solids | Not tracked as particles. Schiller–Naumann terminal velocity, Richardson–Zaki hindered settling, and a drift-flux balance (settling against turbulent dispersion) at fixed inventory. Zwietering correlation for the just-suspended speed. |
+| Solids | Not tracked as particles. Schiller–Naumann terminal velocity, Richardson–Zaki hindered settling, and a drift-flux balance (settling against turbulent dispersion and liquid transport). With through-flow the feed concentration is fixed and the steady state is found by implicit pseudo-time stepping until the inventory stops changing, so the discharge carries exactly the feed solids; settling shuts off as cells approach packing, which builds a bed. Zwietering correlation for the just-suspended speed. |
 
 ### Limits
 

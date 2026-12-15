@@ -62,7 +62,7 @@
     ['Solids (inferred settling)', [
       ['dp', 'Particle size', 'µm', 1, 20000, 1],
       ['rhoS', 'Particle density', 'kg/m³', 500, 20000, 10],
-      ['wt', 'Loading', 'wt %', 0, 60, 0.5],
+      ['wt', 'Feed solids', 'wt %', 0, 60, 0.5],
     ]],
     ['Numerics', [
       ['res', 'Grid', 'select', [[28, 'Fast (28 radial cells)'], [40, 'Standard (40)'], [56, 'Fine (56, slow)']]],
@@ -94,7 +94,7 @@
     addHint('fs_tube', 'tubeHint', 'A thin tube around the shaft, open at the bottom. Set its top at the liquid level to make a stilling well, or lower to leave a gap for the flow to turn.');
   }
   let prevH = null;
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncSolidsLabel(); }
   function syncTube() {
     const on = $('p_draftTube').value === '1';
     for (const id of ['dtD', 'dtBot', 'dtTop']) $('p_' + id).closest('.fld').hidden = !on;
@@ -118,6 +118,10 @@
   // the pumping direction only matters for pitched blades
   function syncAngle() {
     for (const pre of ['imp', 'imp2']) $(`p_${pre}Dir`).closest('.fld').hidden = +$(`p_${pre}Angle`).value >= 90;
+  }
+  // with no through-flow the solids input is the tank's loading rather than the feed concentration
+  function syncSolidsLabel() {
+    $('p_wt').closest('.fld').querySelector('label').textContent = +$('p_flow').value > 0 ? 'Feed solids' : 'Solids loading';
   }
   function syncOutlets() {
     const two = $('p_outletCount').value === '2', f1 = +$('p_out1Frac').value;
@@ -149,7 +153,7 @@
     { id: 'vec', title: 'Velocity vectors', unit: '', overlay: 'vectors', note: 'Direction of the in-plane flow; arrow length scales with the square root of speed.', get: () => null },
     { id: 'swirl', title: 'Tangential (swirl) velocity', unit: 'm/s', note: 'Rotation about the shaft. Baffles convert it into vertical circulation.', get: (r) => r.flow.v, zero: true, abs: true },
     { id: 'age', title: 'Local mean age', unit: '× τ', note: 'Average time since fluid at each point entered the tank. High values mark slow-exchanging zones.', get: (r) => r.rtd && r.ageRel },
-    { id: 'solids', title: 'Solids concentration', unit: '× mean', note: 'Volume fraction relative to the tank average from the drift-flux balance.', get: (r) => r.solids && r.solRel, zero: true },
+    { id: 'solids', title: 'Solids concentration', unit: '× feed', note: 'Long-term steady state, relative to the feed concentration (or the loading, with no through-flow).', get: (r) => r.solids && r.solRel, zero: true },
   ];
   function buildFigs() {
     const host = $('figs');
@@ -166,7 +170,7 @@
         const r = result, c = pr.c;
         let t = `r ${fmt(pr.r)} m   z ${fmt(pr.z)} m\nradial ${fmt(r.hydro.uc[c], 2)}  axial ${fmt(r.hydro.wc[c], 2)}  swirl ${fmt(r.flow.v[c], 2)} m/s`;
         if (m.id === 'age' && r.rtd) t += `\nmean age ${fmtTime(r.rtd.age[c])} (${fmt(r.ageRel[c], 4)} τ)`;
-        if (m.id === 'solids' && r.solids) t += `\nsolids ${fmt(r.solids.cv[c] * 100)} vol %  (${fmt(r.solRel[c])} × mean)`;
+        if (m.id === 'solids' && r.solids) t += `\nsolids ${fmt(r.solids.cv[c] * 100)} vol %  (${fmt(r.solRel[c])} × ${r.solids.refIsFeed ? 'feed' : 'loading'})`;
         showTip(ev, t);
       });
       cv.addEventListener('mouseleave', hideTip);
@@ -187,7 +191,16 @@
       fig.hidden = !show;
       if (!show) continue;
       const spec = { overlay: m.overlay, unit: m.unit };
-      if (field) { const [lo, hi] = range(field, m.zero, m.abs); spec.field = field; spec.min = lo; spec.max = m.id === 'solids' ? Math.min(hi, 5) : hi; }
+      if (field) {
+        const [lo, hi] = range(field, m.zero, m.abs);
+        spec.field = field; spec.min = lo; spec.max = hi;
+        if (m.id === 'solids') {
+          const so = result.solids;
+          spec.unit = so.refIsFeed ? '× feed' : '× loading';
+          // with a bed, scale to packing so the bed shows; otherwise keep suspension detail visible
+          spec.max = so.bedFraction > 0.001 ? Math.min(hi, so.cPack / so.cRef) : Math.min(hi, 5);
+        }
+      }
       C.drawTank($('cv_' + m.id), result, spec);
     }
   }
@@ -285,50 +298,73 @@
     const st = r.settling, so = r.solids, g = r.g, sec = $('secSolids');
     sec.hidden = !st.active;
     if (!st.active) return;
-    const sus = r.suspension;
+    const sus = r.suspension, cont = g.Q > 0, refName = cont ? 'feed' : 'loading';
+    const pct = (x, n) => fmt(x * 100, n || 3) + '%';
     let v = `<span class="pill ${sus.level}">${sus.label}.</span> `;
-    if (st.Njs > 0) v += `The agitator runs at ${fmt(st.ratio * 100, 3)}% of the Zwietering just-suspended speed (${fmt(st.Njs * 60)} rpm). `;
     if (so) {
-      v += `The suspended cloud reaches ${fmt(so.cloudHeight * 100, 3)}% of the liquid height`;
-      const trend = so.outRatio < 0.9 ? ', so solids will accumulate in the tank' : so.outRatio > 1.1 ? ', so the tank will run leaner than the feed' : '';
-      if (so.hasOutlet && so.outlets.length > 1) {
-        v += '. ' + so.outlets.map((o) => `${o.label} draws ${fmt(o.ratio)} ×`).join(' and ') + ` the tank-average concentration; combined, the discharge carries ${fmt(so.outRatio)} ×${trend}`;
-      } else if (so.hasOutlet) v += `, and the outlet draws slurry at ${fmt(so.outRatio)} × the tank-average concentration` + trend;
-      v += '.';
-      if (so.packed) v += ' Part of the bottom is at packing density: a bed is forming.';
+      if (!so.converged) {
+        v += `The solids balance had not settled after ${so.iters} iterations` + (cont ? `: the discharge was carrying ${pct(so.closure)} of the feed solids and the tank was still ${so.closure < 1 ? 'accumulating' : 'releasing'} solids. Treat the figures below as interim. ` : '. Treat the figures below as interim. ');
+      } else if (cont) {
+        v += `At long-term steady state the discharge carries all the feed solids (balance within ${fmt(Math.max(Math.abs(so.closure - 1) * 100, 0.01), 1)}%). `;
+      } else {
+        v += 'With the stated loading in a closed tank, the solids settle into a steady distribution. ';
+      }
+      if (cont) v += `To get there the tank holds ${fmt(so.accumulation)} × the feed concentration on average (${fmt(so.inventoryKg)} kg of solids, ${fmtTime(so.solidsResTime)} of feed)`;
+      if (so.bedFraction > 0.001) {
+        v += `${cont ? ', including' : 'It includes'} a settled bed of ${pct(so.bedFraction, 2)} of the tank volume, up to ${fmt(so.bedDepthMax)} m deep.`;
+        if (so.bedAtImpeller) v += ' The bed reaches the lower impeller: in practice it would be buried, and this flow field, which does not include the bed, no longer applies.';
+        if (so.bedAtOutlets.length) v += ` The bed covers ${so.bedAtOutlets.join(' and ')}, which then draws off bed material.`;
+      } else v += `${cont ? ', with' : 'There is'} no settled bed.`;
+      if (cont && so.outlets.length > 1) v += ' ' + so.outlets.map((o) => `${o.label} carries ${pct(o.share)} of the solids at ${fmt(o.ratio)} × the feed concentration`).join('; ') + '.';
     }
+    if (st.Njs > 0) v += ` The agitator runs at ${pct(st.ratio)} of the Zwietering just-suspended speed (${fmt(st.Njs * 60)} rpm).`;
     $('solVerdict').innerHTML = v;
     $('chS').closest('figure').hidden = !so;
     if (so) {
       const zs = [], cs = [];
       for (let j = 0; j < g.Nz; j++) { zs.push((j + 0.5) / g.Nz); cs.push(so.profile[j]); }
-      const xMax = Math.max(1.5, Math.min(6, Math.max(...cs) * 1.08));
-      chart('chS', { series: [{ x: [1, 1], y: [0, 1], color: REF, dash: [5, 4], width: 1.5, label: 'Uniform' }, { x: cs, y: zs, color: S1, label: 'Solids' }], xMin: 0, xMax, yMin: 0, yMax: 1, xLabel: 'concentration / tank average', yLabel: 'height z / H', height: 300, probe: 'y' },
-        (h) => `z/H ${fmt(h.yv, 2)}  (${fmt(h.yv * g.H)} m)\n` + h.pts.filter((p) => p.label === 'Solids').map((p) => `${fmt(p.x)} × mean  (${fmt(p.x * st.cv * 100)} vol %)`).join('\n'));
+      const peak = Math.max(...cs) * 1.08;
+      const xMax = so.bedFraction > 0.001 ? Math.max(1.5, Math.min(peak, (so.cPack / so.cRef) * 1.05)) : Math.max(1.5, Math.min(6, peak));
+      $('legS').innerHTML = `<span><i></i>Radially averaged solids</span><span><i class="ref"></i>${cont ? 'Feed concentration' : 'Uniform suspension'}</span>`;
+      chart('chS', { series: [{ x: [1, 1], y: [0, 1], color: REF, dash: [5, 4], width: 1.5, label: 'Ref' }, { x: cs, y: zs, color: S1, label: 'Solids' }], xMin: 0, xMax, yMin: 0, yMax: 1, xLabel: `concentration / ${refName} concentration`, yLabel: 'height z / H', height: 300, probe: 'y' },
+        (h) => `z/H ${fmt(h.yv, 2)}  (${fmt(h.yv * g.H)} m)\n` + h.pts.filter((p) => p.label === 'Solids').map((p) => `${fmt(p.x)} × ${refName}  (${fmt(p.x * so.cRef * 100)} vol %)`).join('\n'));
     }
     const rows = [
       ['Terminal settling velocity (single particle)', fmt(st.vt * 1000) + ' mm/s'],
       ['Particle Reynolds number', fmt(st.ReP)],
-      ['Hindered settling velocity at loading', fmt(st.vHind * 1000) + ' mm/s'],
+      [`Hindered settling velocity at ${refName} concentration`, fmt(st.vHind * 1000) + ' mm/s'],
       ['Richardson–Zaki exponent', fmt(st.nRZ)],
-      ['Solids volume fraction', fmt(st.cv * 100) + ' vol %'],
-      ['Slurry density', fmt(st.rhoSlurry) + ' kg/m³'],
+      [cont ? 'Feed solids' : 'Solids loading', fmt(st.cv * 100) + ' vol %'],
+      [cont ? 'Feed slurry density' : 'Slurry density', fmt(st.rhoSlurry) + ' kg/m³'],
       ['Zwietering constant S (estimated)', fmt(st.S)],
-      ['Just-suspended speed N<sub>js</sub>' + (g.dt ? ' (open-tank correlation)' : ''), st.Njs > 0 ? fmt(st.Njs * 60) + ' rpm' : '–'],
+      [`Just-suspended speed N<sub>js</sub> (at ${refName} concentration${g.dt ? ', open-tank correlation' : ''})`, st.Njs > 0 ? fmt(st.Njs * 60) + ' rpm' : '–'],
       ['N / N<sub>js</sub>', st.Njs > 0 ? fmt(st.ratio) : '–'],
       ['Time to settle if the agitator stops', fmtTime(st.settleTime)],
     ];
-    if (so) rows.push(
-      ['Cloud height (50% of mean)', fmt(so.cloudHeight * 100, 3) + ' % H'],
-      ['Concentration spread (RSD)', fmt(so.rsd * 100, 3) + ' %'],
-      ['Peak bottom concentration', `${fmt(so.bottomRatio)} × mean (${fmt(so.bottomMax * 100)} vol %)`],
-      ['Solids held in the lowest 10% of height', fmt(so.lowMassFraction * 100, 3) + ' %'],
-    );
-    if (so && so.hasOutlet) {
-      if (so.outlets.length > 1) for (const o of so.outlets) rows.push([`${o.label} / tank-average concentration`, `${fmt(o.ratio)} (${fmt(o.ratio * st.cv * 100)} vol %)`]);
-      rows.push([so.outlets.length > 1 ? 'Combined discharge / tank-average concentration' : 'Outlet / tank-average concentration', fmt(so.outRatio)]);
+    const head = '<thead><tr><th>Settling metric</th><th class="n">Value</th></tr></thead>';
+    let html = head + '<tbody>' + rows.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
+    if (so) {
+      const ss = [
+        ['Steady state reached', so.converged ? `yes, after ${so.iters} iterations` : `no, interim after ${so.iters} iterations`],
+      ];
+      if (cont) ss.push(['Solids out / solids in', fmt(so.closure, 4)]);
+      ss.push(
+        ['Tank-average concentration', `${fmt(so.mean * 100)} vol % (${fmt(so.accumulation)} × ${refName})`],
+        ['Solids held in the tank', fmt(so.inventoryKg) + ' kg'],
+      );
+      if (cont) ss.push(['Solids residence time (inventory ÷ feed rate)', fmtTime(so.solidsResTime)]);
+      ss.push(
+        ['Settled bed volume', pct(so.bedFraction, 2) + ' of tank'],
+        ['Bed depth, average / maximum', `${fmt(so.bedDepthAvg)} / ${fmt(so.bedDepthMax)} m`],
+        [`Cloud height (50% of ${refName} concentration)`, fmt(so.cloudHeight * 100, 3) + ' % H'],
+        ['Concentration spread about the tank average (RSD)', fmt(so.rsd * 100, 3) + ' %'],
+        ['Peak bottom concentration', `${fmt(so.bottomMax * 100)} vol % (${fmt(so.bottomRatio)} × ${refName})`],
+        ['Solids in the lowest 10% of height', pct(so.lowMassFraction) + ' of inventory'],
+      );
+      if (cont) for (const o of so.outlets) ss.push([`${o.label}: concentration / share of solids`, `${fmt(o.ratio)} × feed / ${pct(o.share)}`]);
+      html += '<thead><tr><th>Long-term steady state</th><th class="n"></th></tr></thead><tbody>' + ss.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
     }
-    $('tblSol').innerHTML = '<thead><tr><th>Settling metric</th><th class="n">Value</th></tr></thead><tbody>' + rows.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
+    $('tblSol').innerHTML = html;
   }
 
   function renderKpis(r) {
@@ -387,7 +423,7 @@
         },
       });
       if (r.rtd) { r.ageRel = Float64Array.from(r.rtd.age, (a) => a / r.rtd.tau); }
-      if (r.solids) { r.solRel = Float64Array.from(r.solids.cv, (c) => c / r.settling.cv); }
+      if (r.solids) { r.solRel = Float64Array.from(r.solids.cv, (c) => c / r.solids.cRef); }
       result = r; lastParams = JSON.stringify(p);
       setBusy(false);
       renderAll();
@@ -418,6 +454,7 @@
   $('p_impCount').addEventListener('change', () => { syncDual(); markStale(); });
   for (const id of ['outletCount', 'out1Frac']) $('p_' + id).addEventListener('input', syncOutlets);
   $('p_draftTube').addEventListener('change', () => { syncTube(); markStale(); });
+  $('p_flow').addEventListener('input', syncSolidsLabel);
   $('p_tankH').addEventListener('change', () => {
     const h = +$('p_tankH').value;
     if (!(h > 0)) return;

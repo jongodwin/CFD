@@ -54,7 +54,8 @@
   /**
    * Finite-volume transport operator (first-order upwind + diffusion), per radian.
    * Returns A (banded), the inlet source vector for unit inlet concentration and the outlet faces [cell, flux, outlet index].
-   * slip: optional downward settling velocity at interior z-faces.
+   * slip: optional downward settling velocity (>= 0) at interior z-faces. Settling is a separate flux,
+   * always taken from the cell above, so its upwind direction never flips with the liquid flow.
    */
   function buildOperator(f, Dc, slip) {
     const { Nr, Nz, rc, rf, u, w, g } = f, NU = Nr + 1, dr = g.dr, dz = g.dz;
@@ -71,9 +72,10 @@
     }
     for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
       const Up = j * Nr + i, Lo = Up - Nr;
-      const F = (w[Up] - (slip ? slip[Up] : 0)) * rc[i] * dr, D = (0.5 * (Dc[Lo] + Dc[Up]) * rc[i] * dr) / dz;
+      const F = w[Up] * rc[i] * dr, D = (0.5 * (Dc[Lo] + Dc[Up]) * rc[i] * dr) / dz;
       const fp = Math.max(F, 0), fm = Math.max(-F, 0);
       add(Lo, Lo, fp + D); add(Lo, Up, -fm - D); add(Up, Up, fm + D); add(Up, Lo, -fp - D);
+      if (slip && slip[Up] > 0) { const S = slip[Up] * rc[i] * dr; add(Up, Up, S); add(Lo, Up, -S); }
     }
     for (let i = 0; i < Nr; i++) {
       const wt = w[Nz * Nr + i];
@@ -289,75 +291,137 @@
     out.Njs = dRho > 0 && x > 0 ? (out.S * Math.pow(g.nu, 0.1) * Math.pow((GRAV * dRho) / rhoL, 0.45) * Math.pow(X, 0.13) * Math.pow(d, 0.2)) / Math.pow(g.D, 0.85) : 0;
     out.ratio = out.Njs > 0 ? g.N / out.Njs : Infinity;
     out.rhoSlurry = 1 / (x / rhoS + (1 - x) / rhoL);
+    out.rhoS = rhoS;
     return out;
   }
 
   // ---------- solids distribution: steady drift-flux balance at fixed inventory
+  /**
+   * Long-term steady solids distribution (drift-flux: settling against turbulent dispersion).
+   * Continuous: feed slurry at the stated concentration; the tank inventory, any settled bed and the
+   * discharge concentrations are results, and at steady state the discharge carries all the feed solids.
+   * Batch: the stated loading is the fixed inventory.
+   * Solved by implicit pseudo-time stepping from a tank full of feed slurry, with the step grown as the
+   * solution settles (switched evolution relaxation), until the distribution stops changing.
+   */
   async function solids(f, hy, st, hooks) {
-    const g = f.g, { Nr, Nz } = f, N = Nr * Nz;
+    const g = f.g, { Nr, Nz, rc } = f, N = Nr * Nz;
     if (!st.active || st.vt <= 0) return null;
     const V = volumes(f), Dc = new Float64Array(N);
     for (let c = 0; c < N; c++) Dc[c] = f.nut[c] / SC_T + 1e-9;
-    const c0 = st.cv, cv = new Float64Array(N).fill(c0), cRel = new Float64Array(N).fill(c0), slip = new Float64Array(N + Nr), rhs = new Float64Array(N);
+    const cont = g.Q > 0, cRef = st.cv;
+    const cv = new Float64Array(N).fill(cRef), cOld = new Float64Array(N), slip = new Float64Array(N + Nr), hSlip = new Float64Array(N + Nr), rhs = new Float64Array(N);
     let vol = 0;
     for (let c = 0; c < N; c++) vol += V[c];
-    const dtp = 4 * Math.max(hy.tCirc, g.H / st.vt);
-    let cOut = c0, iters = 0, change = 1;
-    const fk = new Float64Array(g.outlets.length), qk = new Float64Array(g.outlets.length);
-    for (let it = 0; it < 80 && change > 5e-4; it++) {
+    const nOut = g.outlets.length, fk = new Float64Array(nOut);
+    const tSettle = g.H / st.vt, MAX_IT = 600, RES_TOL = 2e-4, CLOSE_TOL = 2e-3;
+    // packing factor on settling into the cell below: 1 when it has room, falling to 0 at packing;
+    // RAMP is the width of the transition
+    const RAMP = 0.1 * C_MAX, room = (c) => Math.min(1, Math.max(0, (C_MAX - c) / RAMP));
+    const dtMin = 1e-6 * Math.min(hy.tCirc, tSettle);
+    let dtp = Math.min(hy.tCirc, tSettle), resPrev = Infinity, res = Infinity, closure = 1, fin = 0, it = 0, converged = false, rejects = 0;
+    while (it < MAX_IT && dtp > dtMin) {
+      it++;
       for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
-        const up = j * Nr + i, lo = up - Nr;
-        const room = Math.min(1, Math.max(0, (C_MAX - cRel[lo]) / (0.1 * C_MAX)));
-        slip[up] = st.vt * Math.pow(Math.max(0, 1 - cRel[up]), st.nRZ) * room;
+        const up = j * Nr + i;
+        hSlip[up] = st.vt * Math.pow(Math.max(0, 1 - cv[up]), st.nRZ); // hindered settling velocity
+        slip[up] = hSlip[up] * room(cv[up - Nr]);
       }
       const op = buildOperator(f, Dc, slip), b = op.b, wd = 2 * b + 1;
-      for (let c = 0; c < N; c++) { op.ab[c * wd + b] += V[c] / dtp; rhs[c] = (V[c] / dtp) * cv[c] + op.src[c] * cOut; }
+      fin = 0;
+      for (let c = 0; c < N; c++) {
+        fin += op.src[c] * cRef;
+        op.ab[c * wd + b] += V[c] / dtp;
+        rhs[c] = (V[c] / dtp) * cv[c] + op.src[c] * cRef;
+      }
+      // Newton linearisation of the packing factor in the concentration of the cell below, so a step
+      // cannot overfill a cell: the settling flux falls by G per unit rise in c_below (keeps an M-matrix)
+      for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
+        const up = j * Nr + i, lo = up - Nr, x = (C_MAX - cv[lo]) / RAMP;
+        if (x <= 0 || x >= 1) continue;
+        const G = (hSlip[up] / RAMP) * rc[i] * g.dr * cv[up];
+        if (G <= 0) continue;
+        op.ab[lo * wd + b] += G; rhs[lo] += G * cv[lo];
+        op.ab[up * wd] -= G; rhs[up] -= G * cv[lo];
+      }
       bandLU(op.ab, N, b);
       bandSolve(op.ab, N, b, rhs);
-      let mean = 0;
-      for (let c = 0; c < N; c++) mean += Math.max(rhs[c], 0) * V[c];
-      mean /= vol;
-      const sc = c0 / Math.max(mean, 1e-30);
-      change = 0;
+      let cMaxNew = 0;
+      for (let c = 0; c < N; c++) if (rhs[c] > cMaxNew) cMaxNew = rhs[c];
+      // reject a step that overfills a cell and retry with a shorter one
+      if (cMaxNew > 1.05 * C_MAX) { dtp *= 0.3; rejects++; continue; }
+      cOld.set(cv);
+      let dm = 0;
       for (let c = 0; c < N; c++) {
-        const nv = Math.max(rhs[c], 0) * sc;
-        change = Math.max(change, Math.abs(nv - cv[c]) / c0);
+        const nv = Math.max(rhs[c], 0);
+        dm += V[c] * Math.abs(nv - cOld[c]);
         cv[c] = nv;
-        cRel[c] = 0.7 * cRel[c] + 0.3 * nv;
       }
-      let fo = 0, qo = 0;
-      fk.fill(0); qk.fill(0);
-      for (const o of op.outlets) { fo += o[1] * cv[o[0]]; qo += o[1]; fk[o[2]] += o[1] * cv[o[0]]; qk[o[2]] += o[1]; }
-      cOut = qo > 0 ? fo / qo : c0;
-      iters = it + 1;
-      if (hooks.cancelled && hooks.cancelled()) throw new Error('cancelled');
-      if (hooks.progress) hooks.progress((it + 1) / 80, 'Balancing solids distribution');
-      await pause();
+      let fo = 0;
+      fk.fill(0);
+      for (const o of op.outlets) { const q = o[1] * cv[o[0]]; fo += q; fk[o[2]] += q; }
+      // residual: how fast solids are still being redistributed, relative to the feed rate (or, in batch, the settling turnover)
+      res = dm / dtp / (cont ? fin : (vol * cRef) / tSettle);
+      closure = cont ? fo / fin : 1;
+      if (hooks.trace) hooks.trace({ it, dtp, res, closure, cMax: cMaxNew, rejects });
+      if (it > 3 && res < RES_TOL && Math.abs(closure - 1) < CLOSE_TOL) { converged = true; break; }
+      // grow the step while the residual falls or holds steady (a bed still filling); shrink it if the residual jumps
+      const ratio = resPrev / res;
+      dtp = Math.min(1e10, dtp * (ratio >= 0.8 ? Math.min(3, Math.max(1.25, ratio)) : Math.max(0.5, ratio)));
+      resPrev = res;
+      if (it % 4 === 0) {
+        if (hooks.cancelled && hooks.cancelled()) throw new Error('cancelled');
+        if (hooks.progress) hooks.progress(Math.min(1, Math.max(it / MAX_IT, Math.log(1 / Math.max(res, 1e-12)) / Math.log(1 / RES_TOL))), 'Solving long-term solids balance');
+        await pause();
+      }
     }
-    // axial profile, cloud height, uniformity
-    const prof = new Float64Array(Nz);
-    let var_ = 0, cMaxV = 0, bottomMax = 0, lowMass = 0;
+
+    // ---- summary
+    let mean = 0, var_ = 0, cMaxV = 0, bottomMax = 0, lowMass = 0, bedVol = 0;
+    for (let c = 0; c < N; c++) mean += cv[c] * V[c];
+    mean /= vol;
+    const prof = new Float64Array(Nz), BED = 0.85 * C_MAX;
     for (let j = 0; j < Nz; j++) {
       let s = 0, a = 0;
       for (let i = 0; i < Nr; i++) {
         const c = j * Nr + i;
-        s += cv[c] * f.rc[i]; a += f.rc[i];
-        var_ += (cv[c] - c0) * (cv[c] - c0) * V[c];
+        s += cv[c] * rc[i]; a += rc[i];
+        var_ += (cv[c] - mean) * (cv[c] - mean) * V[c];
         if (cv[c] > cMaxV) cMaxV = cv[c];
         if (j === 0 && cv[c] > bottomMax) bottomMax = cv[c];
         if ((j + 0.5) / Nz <= 0.1) lowMass += cv[c] * V[c];
+        if (cv[c] >= BED) bedVol += V[c];
       }
-      prof[j] = s / a / c0;
+      prof[j] = s / a / cRef;
     }
+    // settled bed: packed cells connected to the floor, column by column
+    const bedH = new Float64Array(Nr);
+    let bedMax = 0;
+    for (let i = 0; i < Nr; i++) {
+      let j = 0;
+      while (j < Nz && cv[j * Nr + i] >= BED) j++;
+      bedH[i] = j * g.dz;
+      if (bedH[i] > bedMax) bedMax = bedH[i];
+    }
+    const lowImp = g.imps[0];
+    let bedAtImpeller = false;
+    for (let i = 0; i < Nr; i++) if (rc[i] <= lowImp.rTip && bedH[i] > lowImp.zLo) bedAtImpeller = true;
+    const bedAtOutlets = g.outlets.filter((o) => bedH[Nr - 1] > o.j0 * g.dz).map((o) => o.name);
     let cloud = 0;
     for (let j = Nz - 1; j >= 0; j--) if (prof[j] >= 0.5) {
       cloud = j === Nz - 1 ? 1 : (j + 0.5 + (prof[j] - 0.5) / Math.max(prof[j] - prof[j + 1], 1e-12)) / Nz;
       break;
     }
     return {
-      cv, profile: prof, cloudHeight: Math.min(1, cloud), rsd: Math.sqrt(var_ / vol) / c0, cMax: cMaxV, bottomMax, bottomRatio: bottomMax / c0,
-      lowMassFraction: lowMass / (c0 * vol), outRatio: cOut / c0, hasOutlet: g.Q > 0,
-      outlets: g.outlets.map((o, k) => ({ name: o.name, label: o.label, kind: o.kind, frac: o.frac, ratio: qk[k] > 0 ? fk[k] / qk[k] / c0 : NaN })), iters, converged: change <= 5e-4, packed: cMaxV > 0.9 * C_MAX,
+      cv, cRef, refIsFeed: cont, cPack: C_MAX, profile: prof, cloudHeight: Math.min(1, cloud),
+      mean, accumulation: mean / cRef, inventoryKg: mean * g.V * st.rhoS,
+      solidsResTime: cont ? (mean * g.V) / (g.Q * cRef) : null,
+      rsd: Math.sqrt(var_ / vol) / Math.max(mean, 1e-30), cMax: cMaxV, bottomMax, bottomRatio: bottomMax / cRef,
+      lowMassFraction: lowMass / (mean * vol),
+      bedFraction: bedVol / vol, bedDepthAvg: (bedVol / vol) * g.H, bedDepthMax: bedMax, bedAtImpeller, bedAtOutlets,
+      hasOutlet: cont, closure,
+      outlets: g.outlets.map((o, k) => ({ name: o.name, label: o.label, kind: o.kind, frac: o.frac, ratio: fk[k] / (o.frac * fin), share: fk[k] / fin })),
+      iters: it, rejects, converged, residual: res, packed: cMaxV > 0.9 * C_MAX,
     };
   }
 
@@ -365,8 +429,10 @@
     if (!st.active) return { level: 'none', label: 'No solids' };
     if (st.vt <= 0) return { level: 'ok', label: 'Buoyant or neutrally buoyant particles: no settling' };
     if (hy && st.settleTime > 150 * hy.tCirc) return { level: 'good', label: 'Slow-settling particles: carried with the liquid' };
+    if (sol && sol.bedAtImpeller) return { level: 'critical', label: 'Settled bed buries the impeller at steady state' };
+    if (sol && sol.bedFraction > 0.005) return { level: 'critical', label: 'Settled bed builds up at steady state' };
     const r = st.ratio;
-    if (r < 0.8) return { level: 'critical', label: 'Not suspended: a settled bed is expected' };
+    if (r < 0.8) return { level: 'critical', label: 'Below the just-suspended speed: solids rest on the bottom' };
     if (r < 1) return { level: 'warning', label: 'Partial suspension: some solids rest on the bottom' };
     if (sol && sol.rsd < 0.15 && sol.cloudHeight > 0.95) return { level: 'good', label: 'Near-uniform suspension' };
     return { level: 'good', label: 'Complete off-bottom suspension' };
@@ -391,5 +457,5 @@
     res.wallSeconds = (Date.now() - t0) / 1000;
     return res;
   };
-  CSTR._internals = { bandLU, bandSolve, bandMul, buildOperator, hydro, settling };
+  CSTR._internals = { bandLU, bandSolve, bandMul, buildOperator, hydro, settling, solids };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
