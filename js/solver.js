@@ -23,7 +23,8 @@
 
   CSTR.DEFAULTS = {
     tankD: 1.0, tankH: 1.0,
-    baffleN: 4, baffleW: 10, baffleGap: 1.5,
+    baffleN: 4, baffleW: 10, baffleGap: 1.5, baffleBot: 0, baffleTop: 1.0,
+    draftTube: 0, dtD: 0.5, dtBot: 0.1, dtTop: 0.8,
     impType: 'pbt', impD: 0.4, impC: 0.25, impBlades: 4, impWD: 0.2, impAngle: 45, impDir: 'down', rpm: 150,
     impCount: 1,
     imp2Type: 'pbt', imp2D: 0.4, imp2C: 0.65, imp2Blades: 4, imp2WD: 0.2, imp2Angle: 45, imp2Dir: 'down',
@@ -83,6 +84,31 @@
     // Nz is a power of two (fast cosine transform); cells stay within ~1.4:1 aspect ratio
     const Nz = Math.max(16, Math.min(256, Math.pow(2, Math.round(Math.log2((Nr * g.H) / g.R)))));
     g.Nr = Nr; g.Nz = Nz; g.dr = g.R / Nr; g.dz = g.H / Nz;
+    const m3 = (x) => +x.toPrecision(3);
+    // baffle height span; a top at or above the liquid surface means full-height baffles
+    g.bafBot = Math.max(0, p.baffleBot || 0);
+    g.bafTop = Math.min(g.H, p.baffleTop == null ? g.H : p.baffleTop);
+    g.bafIn = g.R - g.bafGap - g.bafW; // inner edge radius
+    if (g.nBaf > 0 && !(g.bafTop - g.bafBot >= g.dz)) throw new Error('The baffle bottom must be below the baffle top and below the liquid surface.');
+
+    // draft tube: thin impermeable cylinder, snapped to a radial cell face and to cell rows
+    g.dt = null;
+    if (Math.round(p.draftTube) === 1) {
+      const iw = Math.round(p.dtD / 2 / g.dr), jw0 = Math.round(p.dtBot / g.dz), jw1 = Math.round(p.dtTop / g.dz);
+      if (!(iw >= 3 && iw <= Nr - 3)) throw new Error(`The draft tube diameter must be between ${m3(6 * g.dr)} and ${m3(g.T - 6 * g.dr)} m at this grid.`);
+      if (!(p.dtTop > p.dtBot && jw1 - jw0 >= 2)) throw new Error('The draft tube top must be above its bottom.');
+      if (jw0 < 2) throw new Error(`Leave at least ${m3(2 * g.dz)} m between the draft tube bottom and the tank floor so liquid can circulate.`);
+      if (jw1 > Nz - 2) throw new Error(`End the draft tube at least ${m3(2 * g.dz)} m below the liquid surface so liquid can circulate.`);
+      const dt = { D: 2 * iw * g.dr, r: iw * g.dr, zb: jw0 * g.dz, zt: jw1 * g.dz, iw, jw0, jw1 };
+      for (const m of g.imps) {
+        if (m.zHi > dt.zb && m.zLo < dt.zt && m.rTip > (iw - 1) * g.dr) {
+          throw new Error(`The ${m.label.toLowerCase()} is within the draft tube's height but too wide for it. Use a tube at least ${m3(2 * (m.rTip + g.dr))} m in diameter or a smaller impeller.`);
+        }
+      }
+      if (g.nBaf > 0 && g.bafTop > dt.zb && g.bafBot < dt.zt && g.bafIn <= (iw + 1) * g.dr) throw new Error('The draft tube touches the baffles. Use a smaller tube or narrower baffles.');
+      g.dt = dt;
+    }
+
     // side-wall discharge slots: centre height, share of the flow, grid rows
     g.outlets = [];
     if (g.Q > 0) {
@@ -207,6 +233,8 @@
       };
     });
     this.bafK = new Float64Array(Nr);
+    this.bafZ = new Float64Array(Nz);
+    for (let j = 0; j < Nz; j++) this.bafZ[j] = cover(j * dz, (j + 1) * dz, g.bafBot, g.bafTop) / dz;
     if (g.nBaf > 0) {
       for (let i = 0; i < Nr; i++) {
         const fr = cover(this.rf[i], this.rf[i + 1], g.R - g.bafGap - g.bafW, g.R - g.bafGap) / dr;
@@ -218,7 +246,8 @@
     this.lm2 = new Float64Array(nc);
     const lMax = 0.0154 * g.Dmax + 0.0084 * g.T;
     for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) {
-      const d = Math.min(g.R - this.rc[i], (j + 0.5) * dz);
+      let d = Math.min(g.R - this.rc[i], (j + 0.5) * dz);
+      if (g.dt && j >= g.dt.jw0 && j < g.dt.jw1) d = Math.min(d, Math.abs(this.rc[i] - g.dt.r));
       const l = Math.min(0.41 * d, lMax);
       this.lm2[j * Nr + i] = l * l;
     }
@@ -244,6 +273,7 @@
       }
     }
     this.torque = 0; // instantaneous impeller torque / rho  [m^5/s^2]
+    this.setupWalls();
     this.updateNu();
   }
 
@@ -299,6 +329,15 @@
       this.nuWS[j] = wallNu(Math.hypot(0.5 * (w[c] + w[c + Nr]), v[c]), 0.5 * dr);
       if (this.nuWS[j] > numax) numax = this.nuWS[j];
     }
+    const W = this.walls;
+    if (W) {
+      for (let j = W.jw0; j < W.jw1; j++) {
+        const ci = j * Nr + W.iw - 1, co = ci + 1;
+        W.nuIn[j] = wallNu(Math.hypot(0.5 * (w[ci] + w[ci + Nr]), v[ci]), 0.5 * dr);
+        W.nuOut[j] = wallNu(Math.hypot(0.5 * (w[co] + w[co + Nr]), v[co]), 0.5 * dr);
+        numax = Math.max(numax, W.nuIn[j], W.nuOut[j]);
+      }
+    }
     const h = Math.min(dr, dz);
     const dtAdv = 0.4 / (umax / dr + wmax / dz + 1e-9);
     const dtDif = (0.2 * h * h) / numax;
@@ -313,6 +352,8 @@
     if (this.steps % 4 === 0) this.updateNu();
     const dt = this.dt, idr2 = 1 / (dr * dr), idz2 = 1 / (dz * dz);
     const nuWB = this.nuWB, nuWS = this.nuWS;
+    // draft tube wall: no flow through it, wall friction on both faces
+    const W = this.walls, iwD = W ? W.iw : -1, jw0 = W ? W.jw0 : 0, jw1 = W ? W.jw1 : 0, nuIn = W && W.nuIn, nuOut = W && W.nuOut;
 
     // ---- radial momentum
     for (let j = 0; j < Nz; j++) {
@@ -358,9 +399,12 @@
         const adv = (rf[i + 1] * fe - rf[i] * fw) / (rc[i] * dr) + (an * phn - as * phs) / dz;
         const nuN = nu[k], nuS = nu[k - Nr], nuf = 0.5 * (nuN + nuS);
         let dif = (nuN * (wN - wP) - nuS * (wP - wS)) * idz2;
-        if (i < Nr - 1) dif += (rf[i + 1] * 0.5 * (nuf + 0.5 * (nu[k + 1] + nu[k + 1 - Nr])) * (w[k + 1] - wP) * idr2) / rc[i];
+        const tubeRow = j > jw0 && j < jw1;
+        if (tubeRow && i + 1 === iwD) dif -= (rf[i + 1] * 0.5 * (nuIn[j] + nuIn[j - 1]) * wP * 2 * idr2) / rc[i];
+        else if (i < Nr - 1) dif += (rf[i + 1] * 0.5 * (nuf + 0.5 * (nu[k + 1] + nu[k + 1 - Nr])) * (w[k + 1] - wP) * idr2) / rc[i];
         else dif -= (rf[Nr] * 0.5 * (nuWS[j] + nuWS[j - 1]) * wP * 2 * idr2) / rc[i];
-        if (i > 0) dif -= (rf[i] * 0.5 * (nuf + 0.5 * (nu[k - 1] + nu[k - 1 - Nr])) * (wP - w[k - 1]) * idr2) / rc[i];
+        if (tubeRow && i === iwD) dif -= (rf[i] * 0.5 * (nuOut[j] + nuOut[j - 1]) * wP * 2 * idr2) / rc[i];
+        else if (i > 0) dif -= (rf[i] * 0.5 * (nuf + 0.5 * (nu[k - 1] + nu[k - 1 - Nr])) * (wP - w[k - 1]) * idr2) / rc[i];
         wn[k] = wP + dt * (-adv + dif);
       }
     }
@@ -377,9 +421,12 @@
         const adv = (rf[i + 1] * ue * Ge - rf[i] * uw * Gw) / (rc[i] * dr) + (wnn * Gn - ws * Gs) / dz;
         const omP = GP / (rc[i] * rc[i]);
         let dif = 0;
-        if (i < Nr - 1) { const r3 = rf[i + 1] * rf[i + 1] * rf[i + 1]; dif += (0.5 * (nu[k] + nu[k + 1]) * r3 * (gam[k + 1] / (rc[i + 1] * rc[i + 1]) - omP) * idr2) / rc[i]; }
+        const tubeRow = j >= jw0 && j < jw1;
+        if (tubeRow && i + 1 === iwD) { const r3 = rf[i + 1] * rf[i + 1] * rf[i + 1]; dif -= (nuIn[j] * r3 * omP * 2 * idr2) / rc[i]; }
+        else if (i < Nr - 1) { const r3 = rf[i + 1] * rf[i + 1] * rf[i + 1]; dif += (0.5 * (nu[k] + nu[k + 1]) * r3 * (gam[k + 1] / (rc[i + 1] * rc[i + 1]) - omP) * idr2) / rc[i]; }
         else { const r3 = rf[Nr] * rf[Nr] * rf[Nr]; dif -= (nuWS[j] * r3 * omP * 2 * idr2) / rc[i]; }
-        if (i > 0) { const r3 = rf[i] * rf[i] * rf[i]; dif -= (0.5 * (nu[k] + nu[k - 1]) * r3 * (omP - gam[k - 1] / (rc[i - 1] * rc[i - 1])) * idr2) / rc[i]; }
+        if (tubeRow && i === iwD) { const r3 = rf[i] * rf[i] * rf[i]; dif -= (nuOut[j] * r3 * omP * 2 * idr2) / rc[i]; }
+        else if (i > 0) { const r3 = rf[i] * rf[i] * rf[i]; dif -= (0.5 * (nu[k] + nu[k - 1]) * r3 * (omP - gam[k - 1] / (rc[i - 1] * rc[i - 1])) * idr2) / rc[i]; }
         if (j < Nz - 1) dif += 0.5 * (nu[k] + nu[k + Nr]) * (gam[k + Nr] - GP) * idz2;
         if (j > 0) dif -= 0.5 * (nu[k] + nu[k - Nr]) * (GP - gam[k - Nr]) * idz2;
         else dif -= nuWB[i] * GP * 2 * idz2;
@@ -413,23 +460,85 @@
     this.torque = torqueAll;
     // ---- baffles (drag on swirl)
     if (g.nBaf > 0) {
-      const bafK = this.bafK;
+      const bafK = this.bafK, bafZ = this.bafZ;
       for (let i = 0; i < Nr; i++) {
         if (bafK[i] <= 0) continue;
         for (let j = 0; j < Nz; j++) {
+          if (bafZ[j] <= 0) continue;
           const c = j * Nr + i;
-          gn[c] /= 1 + (dt * bafK[i] * Math.abs(gn[c])) / rc[i];
+          gn[c] /= 1 + (dt * bafK[i] * bafZ[j] * Math.abs(gn[c])) / rc[i];
         }
       }
     }
 
     // ---- projection
-    this.project(un, wn, dt);
+    this.projectWalls(un, wn, dt);
     this.u = un; this.un = u; this.w = wn; this.wn = w; this.gam = gn; this.gn = gam;
     const G2 = this.gam, vv = this.v;
     for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) vv[j * Nr + i] = G2[j * Nr + i] / rc[i];
     this.t += dt; this.steps++;
   };
+
+  /**
+   * Internal walls (the draft tube) by a capacitance-matrix projection: project, find the
+   * normal velocity left on the wall faces, and add the face sources that cancel it exactly.
+   * C[m][n] = velocity at wall face m after projecting a unit velocity at wall face n.
+   */
+  FlowSolver.prototype.setupWalls = function () {
+    const g = this.g, dt = g.dt;
+    this.walls = null;
+    if (!dt) return;
+    const Nr = this.Nr, Nz = this.Nz, NU = Nr + 1, n = dt.jw1 - dt.jw0;
+    const W = {
+      iw: dt.iw, jw0: dt.jw0, jw1: dt.jw1, n, face: new Int32Array(n), q: new Float64Array(n),
+      u0: new Float64Array(NU * Nz), w0: new Float64Array(Nr * (Nz + 1)), nuIn: new Float64Array(Nz).fill(g.nu), nuOut: new Float64Array(Nz).fill(g.nu),
+      lu: new Float64Array(n * n), piv: new Int32Array(n),
+    };
+    for (let m = 0; m < n; m++) W.face[m] = (dt.jw0 + m) * NU + dt.iw;
+    const uS = new Float64Array(NU * Nz), wS = new Float64Array(Nr * (Nz + 1));
+    for (let c = 0; c < n; c++) {
+      uS.fill(0); wS.fill(0);
+      uS[W.face[c]] = 1;
+      this.project(uS, wS, 1);
+      for (let m = 0; m < n; m++) W.lu[m * n + c] = uS[W.face[m]];
+    }
+    luFactor(W.lu, W.piv, n);
+    this.walls = W;
+  };
+
+  FlowSolver.prototype.projectWalls = function (u, w, dt) {
+    const W = this.walls;
+    if (!W) return this.project(u, w, dt);
+    W.u0.set(u); W.w0.set(w);
+    this.project(u, w, dt);
+    for (let m = 0; m < W.n; m++) W.q[m] = -u[W.face[m]];
+    luSolve(W.lu, W.piv, W.n, W.q);
+    u.set(W.u0); w.set(W.w0);
+    for (let m = 0; m < W.n; m++) u[W.face[m]] += W.q[m];
+    this.project(u, w, dt);
+    for (let m = 0; m < W.n; m++) u[W.face[m]] = 0;
+  };
+
+  // dense LU with partial pivoting (row-major, in place)
+  function luFactor(a, piv, n) {
+    for (let k = 0; k < n; k++) {
+      let p = k, big = Math.abs(a[k * n + k]);
+      for (let i = k + 1; i < n; i++) if (Math.abs(a[i * n + k]) > big) { big = Math.abs(a[i * n + k]); p = i; }
+      piv[k] = p;
+      if (p !== k) for (let j = 0; j < n; j++) { const t = a[k * n + j]; a[k * n + j] = a[p * n + j]; a[p * n + j] = t; }
+      const d = a[k * n + k];
+      if (Math.abs(d) < 1e-14) throw new Error('The draft tube splits the tank into closed regions. Leave gaps above and below it.');
+      for (let i = k + 1; i < n; i++) {
+        const l = (a[i * n + k] /= d);
+        if (l !== 0) for (let j = k + 1; j < n; j++) a[i * n + j] -= l * a[k * n + j];
+      }
+    }
+  }
+  function luSolve(a, piv, n, b) {
+    for (let k = 0; k < n; k++) { const p = piv[k]; if (p !== k) { const t = b[k]; b[k] = b[p]; b[p] = t; } }
+    for (let i = 1; i < n; i++) { let s = b[i]; for (let j = 0; j < i; j++) s -= a[i * n + j] * b[j]; b[i] = s; }
+    for (let i = n - 1; i >= 0; i--) { let s = b[i]; for (let j = i + 1; j < n; j++) s -= a[i * n + j] * b[j]; b[i] = s / a[i * n + i]; }
+  }
 
   FlowSolver.prototype.project = function (u, w, dt) {
     const { Nr, Nz, rc, rf, p, hat, thCp, thM, g } = this;

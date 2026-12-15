@@ -4,7 +4,9 @@
   const C = window.CSTR, fmt = C.fmt, $ = (id) => document.getElementById(id);
 
   const TYPES = Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label]);
-  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount'];
+  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount', 'draftTube'];
+  // heights that sit at the liquid level follow it when the liquid height changes
+  const LEVEL_LINKED = ['baffleTop', 'out1H', 'out2H'];
   const GROUPS = [
     ['Tank', [
       ['tankD', 'Diameter T', 'm', 0.1, 20, 0.05],
@@ -14,7 +16,15 @@
       ['baffleN', 'Count', '', 0, 8, 1],
       ['baffleW', 'Width', '% T', 2, 20, 0.5],
       ['baffleGap', 'Wall gap', '% T', 0, 5, 0.5],
-    ]],
+      ['baffleBot', 'Bottom height', 'm', 0, 40, 0.01],
+      ['baffleTop', 'Top height', 'm', 0, 40, 0.01],
+    ], 'baffles'],
+    ['Draft tube', [
+      ['draftTube', 'Draft tube', 'select', [[0, 'None'], [1, 'Draft tube around the shaft']]],
+      ['dtD', 'Diameter', 'm', 0.02, 20, 0.01],
+      ['dtBot', 'Bottom height', 'm', 0, 40, 0.01],
+      ['dtTop', 'Top height', 'm', 0, 40, 0.01],
+    ], 'tube'],
     ['Agitator', [
       ['impCount', 'Impellers on shaft', 'select', [[1, 'Single impeller'], [2, 'Dual impellers']]],
       ['rpm', 'Shaft speed', 'rpm', 1, 3000, 1],
@@ -78,11 +88,18 @@
       }
       host.appendChild(fs);
     }
-    const hint = document.createElement('p');
-    hint.className = 'hint'; hint.id = 'outHint';
-    $('fs_flow').appendChild(hint);
+    const addHint = (fs, id, text) => { const h = document.createElement('p'); h.className = 'hint'; h.id = id; h.textContent = text; $(fs).appendChild(h); };
+    addHint('fs_flow', 'outHint', '');
+    addHint('fs_baffles', 'bafHint', 'Heights from the tank floor. A top at the liquid level gives full-height baffles.');
+    addHint('fs_tube', 'tubeHint', 'A thin open-ended tube around the shaft. Leave gaps above and below it for the flow to turn.');
   }
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; syncAngle(); syncDual(); syncOutlets(); }
+  let prevH = null;
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); }
+  function syncTube() {
+    const on = $('p_draftTube').value === '1';
+    for (const id of ['dtD', 'dtBot', 'dtTop']) $('p_' + id).closest('.fld').hidden = !on;
+    $('tubeHint').hidden = !on;
+  }
   function readForm() {
     const p = {};
     let bad = null;
@@ -297,7 +314,7 @@
       ['Solids volume fraction', fmt(st.cv * 100) + ' vol %'],
       ['Slurry density', fmt(st.rhoSlurry) + ' kg/m³'],
       ['Zwietering constant S (estimated)', fmt(st.S)],
-      ['Just-suspended speed N<sub>js</sub>', st.Njs > 0 ? fmt(st.Njs * 60) + ' rpm' : '–'],
+      ['Just-suspended speed N<sub>js</sub>' + (g.dt ? ' (open-tank correlation)' : ''), st.Njs > 0 ? fmt(st.Njs * 60) + ' rpm' : '–'],
       ['N / N<sub>js</sub>', st.Njs > 0 ? fmt(st.ratio) : '–'],
       ['Time to settle if the agitator stops', fmtTime(st.settleTime)],
     ];
@@ -323,7 +340,7 @@
       ['Reynolds number', fmt(g.Re), hy.regime + ', tip speed ' + fmt(g.tip) + ' m/s'],
       ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', `N<sub>p</sub> ${g.dual ? 'total ' : ''}${fmt(hy.Np)} (typical ${fmt(hy.typNp, 2)}) · ${fmt(hy.pv)} W/m³`],
       ['Impeller pumping', fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', pumpNote],
-      ['Circulation time', fmtTime(hy.tCirc), hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
+      ['Circulation time', fmtTime(hy.tCirc), g.dt ? `draft tube carries ${fmt(Math.abs(hy.Qdt) * 3600)} m³/h ${hy.Qdt < 0 ? 'down' : 'up'}` : hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
       ['Residence time τ', g.Q > 0 ? fmtTime(g.tau) : 'Batch', g.Q > 0 ? `V ${fmt(g.V)} m³ · ${fmt(g.tau / hy.tCirc, 2)} turnovers` : `V ${fmt(g.V)} m³`],
       ['Solids', `<span class="pill ${sus.level}">${r.settling.Njs > 0 ? 'N/N<sub>js</sub> ' + fmt(r.settling.ratio) : sus.level === 'none' ? 'None' : 'OK'}</span>`, sus.label],
     ];
@@ -400,6 +417,13 @@
   }
   $('p_impCount').addEventListener('change', () => { syncDual(); markStale(); });
   for (const id of ['outletCount', 'out1Frac']) $('p_' + id).addEventListener('input', syncOutlets);
+  $('p_draftTube').addEventListener('change', () => { syncTube(); markStale(); });
+  $('p_tankH').addEventListener('change', () => {
+    const h = +$('p_tankH').value;
+    if (!(h > 0)) return;
+    for (const id of LEVEL_LINKED) if (Math.abs(+$('p_' + id).value - prevH) < 1e-9) $('p_' + id).value = h;
+    prevH = h; markStale();
+  });
   let rz = 0;
   const redraw = () => { clearTimeout(rz); rz = setTimeout(() => { if (result && !running) renderAll(); }, 120); };
   window.addEventListener('resize', redraw);

@@ -61,7 +61,9 @@
     const N = Nr * Nz, b = Nr, wd = 2 * b + 1;
     const ab = new Float64Array(N * wd), src = new Float64Array(N), outlets = [];
     const add = (r, c, val) => { ab[r * wd + (c - r + b)] += val; };
+    const tube = g.dt;
     for (let j = 0; j < Nz; j++) for (let i = 1; i < Nr; i++) {
+      if (tube && i === tube.iw && j >= tube.jw0 && j < tube.jw1) continue; // no transport through the draft tube wall
       const R = j * Nr + i, L = R - 1;
       const F = u[j * NU + i] * rf[i] * dz, D = (0.5 * (Dc[L] + Dc[R]) * rf[i] * dz) / dr;
       const fp = Math.max(F, 0), fm = Math.max(-F, 0);
@@ -149,7 +151,14 @@
     out.regime = g.Re < 10 ? 'laminar' : g.Re < 1e4 ? 'transitional' : 'turbulent';
     // Grenville blend-time correlation (turbulent, baffled)
     out.blend95 = (5.2 * Math.pow(g.T, 1.5) * Math.pow(g.H, 0.5)) / (Math.pow(Math.max(out.Np, 1e-6), 1 / 3) * g.N * g.D * g.D);
-    out.blendValid = g.Re > 6400 && g.nBaf > 0;
+    out.blendValid = g.Re > 6400 && g.nBaf > 0 && !g.dt;
+    // net axial flow through the draft tube at mid-height (negative = downward)
+    if (g.dt) {
+      const jm = Math.round(0.5 * (g.dt.jw0 + g.dt.jw1));
+      let q = 0;
+      for (let i = 0; i < g.dt.iw; i++) q += w[jm * Nr + i] * rc[i] * dr;
+      out.Qdt = 2 * Math.PI * q;
+    }
     return out;
   }
 

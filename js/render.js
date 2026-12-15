@@ -85,11 +85,18 @@
       for (const sgn of [-1, 1]) {
         const x0 = cx + sgn * (g.R - g.bafGap - g.bafW) * scale, x1 = cx + sgn * (g.R - g.bafGap) * scale;
         ctx.fillStyle = ink; ctx.globalAlpha = 0.1;
-        ctx.fillRect(Math.min(x0, x1), Y(g.H), Math.abs(x1 - x0), g.H * scale);
+        const bh = (g.bafTop - g.bafBot) * scale;
+        ctx.fillRect(Math.min(x0, x1), Y(g.bafTop), Math.abs(x1 - x0), bh);
         ctx.globalAlpha = 0.45; ctx.strokeStyle = ink; ctx.setLineDash([3, 3]);
-        ctx.strokeRect(Math.min(x0, x1) + 0.5, Y(g.H) + 0.5, Math.abs(x1 - x0) - 1, g.H * scale - 1);
+        ctx.strokeRect(Math.min(x0, x1) + 0.5, Y(g.bafTop) + 0.5, Math.abs(x1 - x0) - 1, bh - 1);
         ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
+    }
+    // draft tube walls
+    if (g.dt) {
+      ctx.strokeStyle = ink; ctx.lineWidth = 3; ctx.lineCap = 'butt';
+      for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(cx + sgn * g.dt.r * scale, Y(g.dt.zt)); ctx.lineTo(cx + sgn * g.dt.r * scale, Y(g.dt.zb)); ctx.stroke(); }
+      ctx.lineWidth = 1;
     }
     // shaft and impeller
     ctx.strokeStyle = ink; ctx.fillStyle = ink;
