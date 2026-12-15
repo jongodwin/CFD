@@ -44,7 +44,7 @@
    */
   CSTR.drawTank = function (canvas, res, spec) {
     const g = res.g, Nr = g.Nr, Nz = g.Nz;
-    const pad = { l: 10, r: 10, t: 18, b: 40 };
+    const pad = { l: 22, r: 22, t: 18, b: 40 };
     let scale = 1;
     const { ctx, W, H } = setup(canvas, (w) => {
       scale = Math.min((w - pad.l - pad.r) / (2 * g.R), 560 / g.H);
@@ -115,6 +115,7 @@
     // inlet / outlet markers
     const bc = res.flow && res.flow.bc;
     if (bc && g.Q > 0) {
+      const surface = css('--surface');
       ctx.fillStyle = ink; ctx.strokeStyle = ink; ctx.font = '600 10px ' + css('--font-ui'); ctx.textBaseline = 'middle';
       const arrow = (x, y, dx, dy, label, align) => {
         ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x - dx * 12, y - dy * 12); ctx.lineTo(x, y); ctx.stroke();
@@ -123,9 +124,17 @@
       };
       const rin = (0.5 * (bc.inI0 + bc.inI1)) * g.dr;
       arrow(X(rin), Y(g.H) + 2, 0, 1, 'IN', 'left');
-      if (bc.type === 'bottom') arrow(cx, Y(0) + 14, 0, 1, 'OUT', 'left');
-      else arrow(X(g.R) + 13, Y(0.5 * (bc.outJ0 + bc.outJ1) * g.dz), 1, 0, '', 'left');
-      if (bc.type !== 'bottom') { ctx.textAlign = 'right'; ctx.fillText('OUT', X(g.R) - 4, Y(0.5 * (bc.outJ0 + bc.outJ1) * g.dz)); }
+      // each side outlet: slot on the wall, arrow out of the tank, label on a surface-coloured tag
+      for (const o of g.outlets) {
+        const y0 = Y(o.j1 * g.dz), y1 = Y(o.j0 * g.dz), ym = 0.5 * (y0 + y1);
+        ctx.strokeStyle = surface; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(g.R), y0 + 1); ctx.lineTo(X(g.R), y1 - 1); ctx.stroke();
+        ctx.strokeStyle = ink; ctx.fillStyle = ink;
+        arrow(X(g.R) + 15, ym, 1, 0, '', 'left');
+        const text = g.outlets.length > 1 ? `OUT ${o.k} · ${Math.round(o.frac * 100)}%` : 'OUT';
+        const tw = ctx.measureText(text).width + 8, tx = X(g.R) - 4 - tw, ty = Math.min(Math.max(ym, Y(g.H) + 8), Y(0) - 8);
+        ctx.fillStyle = surface; ctx.globalAlpha = 0.88; ctx.fillRect(tx, ty - 7, tw, 14); ctx.globalAlpha = 1;
+        ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.fillText(text, tx + 4, ty);
+      }
     }
     // colour bar
     if (spec.field) {

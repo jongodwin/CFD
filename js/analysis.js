@@ -53,7 +53,7 @@
 
   /**
    * Finite-volume transport operator (first-order upwind + diffusion), per radian.
-   * Returns A (banded), the inlet source vector for unit inlet concentration and the outlet faces.
+   * Returns A (banded), the inlet source vector for unit inlet concentration and the outlet faces [cell, flux, outlet index].
    * slip: optional downward settling velocity at interior z-faces.
    */
   function buildOperator(f, Dc, slip) {
@@ -74,14 +74,15 @@
       add(Lo, Lo, fp + D); add(Lo, Up, -fm - D); add(Up, Up, fm + D); add(Up, Lo, -fp - D);
     }
     for (let i = 0; i < Nr; i++) {
-      const wt = w[Nz * Nr + i], wb = w[i], a = rc[i] * dr;
-      if (wt < 0) src[(Nz - 1) * Nr + i] += -wt * a;
-      if (wb < 0) { add(i, i, -wb * a); outlets.push([i, -wb * a]); }
+      const wt = w[Nz * Nr + i];
+      if (wt < 0) src[(Nz - 1) * Nr + i] += -wt * rc[i] * dr;
     }
-    for (let j = 0; j < Nz; j++) {
-      const uo = u[j * NU + Nr];
-      if (uo > 0) { const c = j * Nr + Nr - 1, F = uo * rf[Nr] * dz; add(c, c, F); outlets.push([c, F]); }
-    }
+    g.outlets.forEach((o, k) => {
+      for (let j = o.j0; j < o.j1; j++) {
+        const uo = u[j * NU + Nr];
+        if (uo > 0) { const c = j * Nr + Nr - 1, F = uo * rf[Nr] * dz; add(c, c, F); outlets.push([c, F, k]); }
+      }
+    });
     return { ab, src, outlets, N, b };
   }
 
@@ -158,8 +159,9 @@
     const Dc = new Float64Array(N);
     for (let c = 0; c < N; c++) Dc[c] = f.nut[c] / SC_T + 1e-9;
     const op = buildOperator(f, Dc, null), b = op.b, wd = 2 * b + 1, V = volumes(f);
+    const nOut = g.outlets.length, Qk = new Float64Array(nOut);
     let Qp = 0;
-    for (const o of op.outlets) Qp += o[1];
+    for (const o of op.outlets) { Qp += o[1]; Qk[o[2]] += o[1]; }
 
     // local mean age: A a = V
     const lu = op.ab.slice();
@@ -171,7 +173,7 @@
     const tau = g.tau, gam = 1 - Math.SQRT1_2;
     let dt = Math.min(tau / 3000, hy.tCirc / 40), t = 0;
     const y = new Float64Array(N), k1 = new Float64Array(N), k2 = new Float64Array(N), tmp = new Float64Array(N), Ay = new Float64Array(N);
-    const ts = [0], Fs = [0];
+    const ts = [0], Fs = [0], Fk = g.outlets.map(() => [0]), fo = new Float64Array(nOut);
     const m = new Float64Array(N * wd);
     const factor = () => {
       for (let q = 0; q < m.length; q++) m[q] = gam * dt * op.ab[q];
@@ -191,8 +193,10 @@
       for (let c = 0; c < N; c++) y[c] += dt * ((1 - gam) * k1[c] + gam * k2[c]);
       t += dt;
       let Fo = 0;
-      for (const o of op.outlets) Fo += o[1] * y[o[0]];
+      fo.fill(0);
+      for (const o of op.outlets) { Fo += o[1] * y[o[0]]; fo[o[2]] += o[1] * y[o[0]]; }
       ts.push(t); Fs.push(Math.min(1, Math.max(0, Fo / Qp)));
+      for (let k = 0; k < nOut; k++) Fk[k].push(Math.min(1, Math.max(0, fo[k] / Qk[k])));
       if (++inStage >= 14 && dt < tau / 60) { dt = Math.min(dt * 2, tau / 60); inStage = 0; factor(); }
       if (guard % 40 === 0) {
         if (hooks.cancelled && hooks.cancelled()) throw new Error('cancelled');
@@ -200,6 +204,19 @@
         await pause();
       }
     }
+    let ageAvg = 0, ageMax = 0, vol = 0;
+    for (let c = 0; c < N; c++) { ageAvg += age[c] * V[c]; vol += V[c]; if (age[c] > ageMax) ageMax = age[c]; }
+    ageAvg /= vol;
+    let stag = 0;
+    for (let c = 0; c < N; c++) if (age[c] > 1.25 * ageAvg) stag += V[c];
+    return Object.assign(curveStats(ts, Fs, tau), {
+      outlets: g.outlets.map((o, k) => Object.assign(curveStats(ts, Fk[k], tau), { name: o.name, label: o.label, kind: o.kind, frac: o.frac })),
+      age, ageAvg, ageMax, stagnantFraction: stag / vol, tau,
+    });
+  }
+
+  /** Statistics of a step-response curve F(t): moments, quantiles, E(theta). */
+  function curveStats(ts, Fs, tau) {
     // moments of the washout curve 1 - F, with an exponential tail beyond the simulated window
     const n = ts.length;
     let m0 = 0, m1 = 0;
@@ -231,15 +248,9 @@
       thE.push(th); E.push(e);
       if (e > Epeak) { Epeak = e; thPeak = th; }
     }
-    let ageAvg = 0, ageMax = 0, vol = 0;
-    for (let c = 0; c < N; c++) { ageAvg += age[c] * V[c]; vol += V[c]; if (age[c] > ageMax) ageMax = age[c]; }
-    ageAvg /= vol;
-    let stag = 0;
-    for (let c = 0; c < N; c++) if (age[c] > 1.25 * ageAvg) stag += V[c];
     return {
       t: ts, F: Fs, thE, E, tMean, variance, sigmaTheta2: variance / (tMean * tMean), nTanks: (tMean * tMean) / Math.max(variance, 1e-30),
       tFirst: quant(0.001), t10: quant(0.1), t50: quant(0.5), t90: quant(0.9), Epeak, thPeak, mixedFraction: -1 / slope,
-      age, ageAvg, ageMax, stagnantFraction: stag / vol, tau,
     };
   }
 
@@ -283,6 +294,7 @@
     for (let c = 0; c < N; c++) vol += V[c];
     const dtp = 4 * Math.max(hy.tCirc, g.H / st.vt);
     let cOut = c0, iters = 0, change = 1;
+    const fk = new Float64Array(g.outlets.length), qk = new Float64Array(g.outlets.length);
     for (let it = 0; it < 80 && change > 5e-4; it++) {
       for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
         const up = j * Nr + i, lo = up - Nr;
@@ -305,7 +317,8 @@
         cRel[c] = 0.7 * cRel[c] + 0.3 * nv;
       }
       let fo = 0, qo = 0;
-      for (const o of op.outlets) { fo += o[1] * cv[o[0]]; qo += o[1]; }
+      fk.fill(0); qk.fill(0);
+      for (const o of op.outlets) { fo += o[1] * cv[o[0]]; qo += o[1]; fk[o[2]] += o[1] * cv[o[0]]; qk[o[2]] += o[1]; }
       cOut = qo > 0 ? fo / qo : c0;
       iters = it + 1;
       if (hooks.cancelled && hooks.cancelled()) throw new Error('cancelled');
@@ -334,7 +347,8 @@
     }
     return {
       cv, profile: prof, cloudHeight: Math.min(1, cloud), rsd: Math.sqrt(var_ / vol) / c0, cMax: cMaxV, bottomMax, bottomRatio: bottomMax / c0,
-      lowMassFraction: lowMass / (c0 * vol), outRatio: cOut / c0, hasOutlet: g.Q > 0, iters, converged: change <= 5e-4, packed: cMaxV > 0.9 * C_MAX,
+      lowMassFraction: lowMass / (c0 * vol), outRatio: cOut / c0, hasOutlet: g.Q > 0,
+      outlets: g.outlets.map((o, k) => ({ name: o.name, label: o.label, kind: o.kind, frac: o.frac, ratio: qk[k] > 0 ? fk[k] / qk[k] / c0 : NaN })), iters, converged: change <= 5e-4, packed: cMaxV > 0.9 * C_MAX,
     };
   }
 

@@ -4,7 +4,7 @@
   const C = window.CSTR, fmt = C.fmt, $ = (id) => document.getElementById(id);
 
   const TYPES = Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label]);
-  const NUMERIC_SELECTS = ['res', 'impCount'];
+  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount'];
   const GROUPS = [
     ['Tank', [
       ['tankD', 'Diameter T', 'm', 0.1, 20, 0.05],
@@ -44,8 +44,11 @@
     ['Through-flow', [
       ['flow', 'Flow rate', 'm³/h', 0, 1e5, 0.1],
       ['inletPos', 'Feed radius', '× R', 0, 1, 0.05],
-      ['outlet', 'Outlet', 'select', [['bottom', 'Bottom centre'], ['side-low', 'Side wall, low'], ['side-top', 'Side wall, overflow']]],
-    ]],
+      ['outletCount', 'Discharge points', 'select', [[1, 'One side outlet'], [2, 'Two side outlets']]],
+      ['out1H', 'Outlet 1 height', 'm', 0, 40, 0.01],
+      ['out2H', 'Outlet 2 height', 'm', 0, 40, 0.01],
+      ['out1Frac', 'Outlet 1 share', '% of flow', 1, 99, 1],
+    ], 'flow'],
     ['Solids (inferred settling)', [
       ['dp', 'Particle size', 'µm', 1, 20000, 1],
       ['rhoS', 'Particle density', 'kg/m³', 500, 20000, 10],
@@ -75,8 +78,11 @@
       }
       host.appendChild(fs);
     }
+    const hint = document.createElement('p');
+    hint.className = 'hint'; hint.id = 'outHint';
+    $('fs_flow').appendChild(hint);
   }
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; syncAngle(); syncDual(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; syncAngle(); syncDual(); syncOutlets(); }
   function readForm() {
     const p = {};
     let bad = null;
@@ -85,7 +91,7 @@
       wrap.classList.remove('bad');
       if (f.isSel) { p[f.id] = NUMERIC_SELECTS.includes(f.id) ? +el.value : el.value; continue; }
       const v = parseFloat(el.value);
-      if (el.closest('fieldset').hidden) { p[f.id] = isFinite(v) ? v : C.DEFAULTS[f.id]; continue; }
+      if (el.closest('fieldset').hidden || wrap.hidden) { p[f.id] = isFinite(v) ? v : C.DEFAULTS[f.id]; continue; }
       if (!isFinite(v) || v < f.min || v > f.max) { wrap.classList.add('bad'); bad = bad || `${f.label} must be between ${f.min} and ${f.max}.`; }
       p[f.id] = v;
     }
@@ -95,6 +101,12 @@
   // the pumping direction only matters for pitched blades
   function syncAngle() {
     for (const pre of ['imp', 'imp2']) $(`p_${pre}Dir`).closest('.fld').hidden = +$(`p_${pre}Angle`).value >= 90;
+  }
+  function syncOutlets() {
+    const two = $('p_outletCount').value === '2', f1 = +$('p_out1Frac').value;
+    for (const id of ['out2H', 'out1Frac']) $('p_' + id).closest('.fld').hidden = !two;
+    $('outHint').textContent = (two && isFinite(f1) ? `Outlet 2 takes the other ${Math.round(100 - f1)}% of the flow. ` : '')
+      + 'Heights are to the outlet centre. A height equal to the liquid level is an overflow.';
   }
   function syncDual() {
     const dual = $('p_impCount').value === '2';
@@ -195,42 +207,61 @@
     const sec = $('secRtd'), rt = r.rtd;
     sec.hidden = !rt;
     if (!rt) return;
-    const tau = rt.tau, hy = r.hydro;
+    const tau = rt.tau, hy = r.hydro, outs = rt.outlets.length > 1 ? rt.outlets : [];
+    const OUT_COLORS = ['--series-2', '--series-3'], OUT_CLASS = ['s2', 's3'];
+    const mainLabel = outs.length ? 'Combined' : 'Simulated';
+    const legend = `<span><i></i>${mainLabel}</span>` + outs.map((o, k) => `<span><i class="${OUT_CLASS[k]}"></i>${o.label}</span>`).join('') + '<span><i class="ref"></i>Ideal CSTR</span>';
+    $('legE').innerHTML = legend; $('legF').innerHTML = legend;
+    const lbl = (p) => p.label.padEnd(10);
     // E(theta)
     const xi = [], ei = [];
     for (let q = 0; q <= 200; q++) { const th = (4 * q) / 200; xi.push(th); ei.push(Math.exp(-th)); }
-    const eMax = Math.min(Math.max(1.05, rt.Epeak * 1.05), 3);
-    chart('chE', { series: [{ x: xi, y: ei, color: REF, dash: [5, 4], width: 1.5, label: 'Ideal' }, { x: rt.thE, y: rt.E, color: S1, label: 'Simulated' }], xMin: 0, xMax: 4, yMin: 0, yMax: eMax, xLabel: 'θ = t / τ', yLabel: 'E(θ)', height: 250 },
-      (h) => `θ ${fmt(h.xv)}  (${fmtTime(h.xv * tau)})\n` + h.pts.map((p) => `${p.label.padEnd(10)}E ${fmt(p.y)}`).join('\n'));
+    const eMax = Math.min(Math.max(1.05, ...[rt, ...outs].map((c) => c.Epeak * 1.05)), 3);
+    chart('chE', { series: [{ x: xi, y: ei, color: REF, dash: [5, 4], width: 1.5, label: 'Ideal' }, ...outs.map((o, k) => ({ x: o.thE, y: o.E, color: OUT_COLORS[k], width: 1.5, label: o.name })), { x: rt.thE, y: rt.E, color: S1, label: mainLabel }], xMin: 0, xMax: 4, yMin: 0, yMax: eMax, xLabel: 'θ = t / τ', yLabel: 'E(θ)', height: 250 },
+      (h) => `θ ${fmt(h.xv)}  (${fmtTime(h.xv * tau)})\n` + h.pts.map((p) => `${lbl(p)}E ${fmt(p.y)}`).join('\n'));
     // F(t) log time
-    const tLo = Math.max(rt.tFirst * 0.3, tau * 1e-4, rt.t[1]), tHi = 6 * tau, xf = [], ff = [];
+    const tLo = Math.max(Math.min(...[rt, ...outs].map((c) => c.tFirst)) * 0.3, tau * 1e-4, rt.t[1]), tHi = 6 * tau, xf = [], ff = [];
     for (let q = 0; q <= 160; q++) { const t = tLo * Math.pow(tHi / tLo, q / 160); xf.push(t); ff.push(1 - Math.exp(-t / tau)); }
-    chart('chF', { series: [{ x: xf, y: ff, color: REF, dash: [5, 4], width: 1.5, label: 'Ideal' }, { x: rt.t, y: rt.F, color: S1, label: 'Simulated' }], xLog: true, xMin: tLo, xMax: tHi, yMin: 0, yMax: 1, xLabel: 'time since step (s)', yLabel: 'F(t)', height: 250, xFmt: (v) => fmt(v, 1) },
-      (h) => `t ${fmtTime(h.xv)}  (θ ${fmt(h.xv / tau)})\n` + h.pts.map((p) => `${p.label.padEnd(10)}F ${fmt(p.y)}`).join('\n'));
+    chart('chF', { series: [{ x: xf, y: ff, color: REF, dash: [5, 4], width: 1.5, label: 'Ideal' }, ...outs.map((o, k) => ({ x: rt.t, y: o.F, color: OUT_COLORS[k], width: 1.5, label: o.name })), { x: rt.t, y: rt.F, color: S1, label: mainLabel }], xLog: true, xMin: tLo, xMax: tHi, yMin: 0, yMax: 1, xLabel: 'time since step (s)', yLabel: 'F(t)', height: 250, xFmt: (v) => fmt(v, 1) },
+      (h) => `t ${fmtTime(h.xv)}  (θ ${fmt(h.xv / tau)})\n` + h.pts.map((p) => `${lbl(p)}F ${fmt(p.y)}`).join('\n'));
     // early bypass: feed leaving within one circulation time
-    const Fat = (t) => { for (let q = 1; q < rt.t.length; q++) if (rt.t[q] >= t) return rt.F[q - 1] + ((t - rt.t[q - 1]) / (rt.t[q] - rt.t[q - 1])) * (rt.F[q] - rt.F[q - 1]); return 1; };
-    const fEarly = Fat(hy.tCirc), fIdeal = 1 - Math.exp(-hy.tCirc / tau);
+    const Fat = (F, t) => { for (let q = 1; q < rt.t.length; q++) if (rt.t[q] >= t) return F[q - 1] + ((t - rt.t[q - 1]) / (rt.t[q] - rt.t[q - 1])) * (F[q] - F[q - 1]); return 1; };
+    const fEarly = Fat(rt.F, hy.tCirc), fIdeal = 1 - Math.exp(-hy.tCirc / tau);
     r.bypass = Math.max(0, fEarly - fIdeal);
     let verdict;
     const turnovers = tau / hy.tCirc;
-    if (rt.Epeak > 1.5 && r.bypass > 0.01) verdict = `Short-circuiting: ${fmt(fEarly * 100, 2)}% of the feed leaves within one circulation time (${fmtTime(hy.tCirc)}), against ${fmt(fIdeal * 100, 2)}% for an ideal CSTR. Move the feed or outlet apart, or raise agitation.`;
+    if (rt.Epeak > 1.5 && r.bypass > 0.01) verdict = `Short-circuiting: ${fmt(fEarly * 100, 2)}% of the feed leaves within one circulation time (${fmtTime(hy.tCirc)}), against ${fmt(fIdeal * 100, 2)}% for an ideal CSTR. Move the feed and outlets apart, or raise agitation.`;
     else if (rt.mixedFraction < 0.9) verdict = `The tail decays faster than an ideal CSTR: about ${fmt((1 - rt.mixedFraction) * 100, 2)}% of the volume exchanges slowly with the main flow.`;
     else verdict = `Close to an ideal CSTR. The contents turn over about ${fmt(turnovers, 2)} times per residence time, so feed is blended long before it leaves.`;
+    if (outs.length) {
+      const off = outs.filter((o) => Math.abs(o.tMean / tau - 1) > 0.05);
+      verdict += off.length
+        ? ' ' + outs.map((o) => `${o.label} averages ${fmt(o.tMean / tau)} τ`).join(' and ') + `, so the outlets draw fluid of different age; ${off.sort((a, b) => a.tMean - b.tMean)[0].name} is closer to the feed path.`
+        : ' Both outlets draw fluid with the same mean residence time (within 5%).';
+    }
     $('rtdVerdict').textContent = verdict;
+    // one value column per curve: combined, then each outlet
+    const curves = [rt, ...outs];
+    const row = (name, fn, ideal) => [name, ...curves.map(fn), ideal];
     const rows = [
-      ['Mean residence time', fmtTime(rt.tMean), fmtTime(tau) + ' (V/Q)'],
-      ['Dimensionless variance σ<sub>θ</sub>²', fmt(rt.sigmaTheta2), '1'],
-      ['Equivalent tanks in series', fmt(rt.nTanks), '1'],
-      ['First tracer at outlet (0.1%)', fmtTime(rt.tFirst), fmtTime(0.001 * tau)],
-      ['t<sub>10</sub> / τ', fmt(rt.t10 / tau), '0.105'],
-      ['t<sub>50</sub> / τ', fmt(rt.t50 / tau), '0.693'],
-      ['t<sub>90</sub> / τ', fmt(rt.t90 / tau), '2.30'],
-      ['Peak E(θ)', `${fmt(rt.Epeak)} at θ = ${fmt(rt.thPeak, 2)}`, '1 at θ = 0'],
-      ['Feed leaving within one circulation time', fmt(fEarly * 100, 2) + ' %', fmt(fIdeal * 100, 2) + ' %'],
-      ['Well-mixed volume fraction (tail fit)', fmt(rt.mixedFraction), '1'],
-      ['Local mean age, highest / average', `${fmt(rt.ageMax / tau, 4)} τ / ${fmt(rt.ageAvg / tau, 4)} τ`, '1 τ / 1 τ'],
+      row('Share of flow', (c) => fmt((c.frac == null ? 1 : c.frac) * 100) + ' %', '–'),
+      row('Mean residence time', (c) => fmtTime(c.tMean), fmtTime(tau) + ' (V/Q)'),
+      row('Mean residence time / τ', (c) => fmt(c.tMean / tau), '1'),
+      row('Dimensionless variance σ<sub>θ</sub>²', (c) => fmt(c.sigmaTheta2), '1'),
+      row('Equivalent tanks in series', (c) => fmt(c.nTanks), '1'),
+      row('First tracer at outlet (0.1%)', (c) => fmtTime(c.tFirst), fmtTime(0.001 * tau)),
+      row('t<sub>10</sub> / τ', (c) => fmt(c.t10 / tau), '0.105'),
+      row('t<sub>50</sub> / τ', (c) => fmt(c.t50 / tau), '0.693'),
+      row('t<sub>90</sub> / τ', (c) => fmt(c.t90 / tau), '2.30'),
+      row('Peak E(θ)', (c) => `${fmt(c.Epeak)} at θ = ${fmt(c.thPeak, 2)}`, '1 at θ = 0'),
+      row('Feed leaving within one circulation time', (c) => fmt(Fat(c.F, hy.tCirc) * 100, 2) + ' %', fmt(fIdeal * 100, 2) + ' %'),
+      row('Well-mixed volume fraction (tail fit)', (c) => fmt(c.mixedFraction), '1'),
+      ['Local mean age, highest / average', `${fmt(rt.ageMax / tau, 4)} τ / ${fmt(rt.ageAvg / tau, 4)} τ`, ...outs.map(() => ''), '1 τ / 1 τ'],
     ];
-    $('tblRtd').innerHTML = '<thead><tr><th>Metric</th><th class="n">Simulated</th><th class="n">Ideal CSTR</th></tr></thead><tbody>' + rows.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td><td class="n">${x[2]}</td></tr>`).join('') + '</tbody>';
+    if (!outs.length) rows.shift();
+    const head = ['Metric', mainLabel, ...outs.map((o) => o.label), 'Ideal CSTR'];
+    $('tblRtd').innerHTML = '<thead><tr>' + head.map((h, q) => `<th${q ? ' class="n"' : ''}>${h}</th>`).join('') + '</tr></thead><tbody>'
+      + rows.map((x) => '<tr>' + x.map((v, q) => `<td${q ? ' class="n"' : ''}>${v}</td>`).join('') + '</tr>').join('') + '</tbody>';
   }
 
   function renderSolids(r) {
@@ -242,7 +273,10 @@
     if (st.Njs > 0) v += `The agitator runs at ${fmt(st.ratio * 100, 3)}% of the Zwietering just-suspended speed (${fmt(st.Njs * 60)} rpm). `;
     if (so) {
       v += `The suspended cloud reaches ${fmt(so.cloudHeight * 100, 3)}% of the liquid height`;
-      if (so.hasOutlet) v += `, and the outlet draws slurry at ${fmt(so.outRatio)} × the tank-average concentration` + (so.outRatio < 0.9 ? ', so solids will accumulate in the tank' : so.outRatio > 1.1 ? ', so the tank will run leaner than the feed' : '');
+      const trend = so.outRatio < 0.9 ? ', so solids will accumulate in the tank' : so.outRatio > 1.1 ? ', so the tank will run leaner than the feed' : '';
+      if (so.hasOutlet && so.outlets.length > 1) {
+        v += '. ' + so.outlets.map((o) => `${o.label} draws ${fmt(o.ratio)} ×`).join(' and ') + ` the tank-average concentration; combined, the discharge carries ${fmt(so.outRatio)} ×${trend}`;
+      } else if (so.hasOutlet) v += `, and the outlet draws slurry at ${fmt(so.outRatio)} × the tank-average concentration` + trend;
       v += '.';
       if (so.packed) v += ' Part of the bottom is at packing density: a bed is forming.';
     }
@@ -273,7 +307,10 @@
       ['Peak bottom concentration', `${fmt(so.bottomRatio)} × mean (${fmt(so.bottomMax * 100)} vol %)`],
       ['Solids held in the lowest 10% of height', fmt(so.lowMassFraction * 100, 3) + ' %'],
     );
-    if (so && so.hasOutlet) rows.push(['Outlet / tank-average concentration', fmt(so.outRatio)]);
+    if (so && so.hasOutlet) {
+      if (so.outlets.length > 1) for (const o of so.outlets) rows.push([`${o.label} / tank-average concentration`, `${fmt(o.ratio)} (${fmt(o.ratio * st.cv * 100)} vol %)`]);
+      rows.push([so.outlets.length > 1 ? 'Combined discharge / tank-average concentration' : 'Outlet / tank-average concentration', fmt(so.outRatio)]);
+    }
     $('tblSol').innerHTML = '<thead><tr><th>Settling metric</th><th class="n">Value</th></tr></thead><tbody>' + rows.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
   }
 
@@ -362,6 +399,7 @@
     $(`p_${pre}Angle`).addEventListener('input', syncAngle);
   }
   $('p_impCount').addEventListener('change', () => { syncDual(); markStale(); });
+  for (const id of ['outletCount', 'out1Frac']) $('p_' + id).addEventListener('input', syncOutlets);
   let rz = 0;
   const redraw = () => { clearTimeout(rz); rz = setTimeout(() => { if (result && !running) renderAll(); }, 120); };
   window.addEventListener('resize', redraw);

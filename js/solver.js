@@ -28,7 +28,7 @@
     impCount: 1,
     imp2Type: 'pbt', imp2D: 0.4, imp2C: 0.65, imp2Blades: 4, imp2WD: 0.2, imp2Angle: 45, imp2Dir: 'down',
     mu: 1.0, rho: 1000,
-    flow: 2.0, inletPos: 0.7, outlet: 'bottom',
+    flow: 2.0, inletPos: 0.7, outletCount: 2, out1H: 0.1, out2H: 1.0, out1Frac: 50,
     dp: 150, rhoS: 2650, wt: 10,
     res: 40,
   };
@@ -83,6 +83,23 @@
     // Nz is a power of two (fast cosine transform); cells stay within ~1.4:1 aspect ratio
     const Nz = Math.max(16, Math.min(256, Math.pow(2, Math.round(Math.log2((Nr * g.H) / g.R)))));
     g.Nr = Nr; g.Nz = Nz; g.dr = g.R / Nr; g.dz = g.H / Nz;
+    // side-wall discharge slots: centre height, share of the flow, grid rows
+    g.outlets = [];
+    if (g.Q > 0) {
+      const nOut = Math.round(p.outletCount) === 2 ? 2 : 1, hOut = Math.max(2, Math.round(0.05 * Nz));
+      const f1 = nOut === 2 ? Math.min(0.99, Math.max(0.01, p.out1Frac / 100)) : 1;
+      [[p.out1H, f1], [p.out2H, 1 - f1]].slice(0, nOut).forEach(([h, frac], q) => {
+        const k = q + 1;
+        if (!(h >= 0 && h <= g.H + 1e-9)) throw new Error(`Outlet ${k} height must be between 0 and the liquid height (${+g.H.toPrecision(4)} m).`);
+        const j0 = Math.max(0, Math.min(Nz - hOut, Math.round(h / g.dz - hOut / 2))), j1 = j0 + hOut;
+        const kind = j1 === Nz ? 'overflow' : j0 === 0 ? 'low side' : 'side';
+        g.outlets.push({ k, h, frac, Q: frac * g.Q, j0, j1, kind, name: `Outlet ${k}`, label: `Outlet ${k} (${kind}, ${+h.toPrecision(3)} m)` });
+      });
+      if (nOut === 2 && g.outlets[0].j0 < g.outlets[1].j1 && g.outlets[1].j0 < g.outlets[0].j1) {
+        throw new Error(`The two outlets overlap. Separate their heights by at least ${+(hOut * g.dz).toPrecision(2)} m.`);
+      }
+    }
+
     // a-priori turnover time used to size the run
     g.tTurn = g.V / (0.8 * g.N * g.imps.reduce((a, m) => a + Math.pow(m.D, 3), 0));
     return g;
@@ -150,8 +167,9 @@
     this.t = 0; this.steps = 0; this.dt = 0;
 
     // ---- boundary through-flow
+    // wBot stays zero: the bottom is closed and all discharge leaves through the side wall
     this.wTop = new Float64Array(Nr); this.wBot = new Float64Array(Nr); this.uWall = new Float64Array(Nz);
-    const bc = (this.bc = { inI0: 0, inI1: 0, outI1: 0, outJ0: 0, outJ1: 0, type: g.p.outlet });
+    const bc = (this.bc = { inI0: 0, inI1: 0, outlets: g.outlets });
     if (g.Q > 0) {
       const wIn = Math.max(2, Math.round(0.06 * Nr));
       let i0 = Math.round(g.p.inletPos * Nr - wIn / 2);
@@ -159,17 +177,10 @@
       bc.inI0 = i0; bc.inI1 = i0 + wIn;
       const aIn = Math.PI * (this.rf[bc.inI1] ** 2 - this.rf[i0] ** 2);
       for (let i = i0; i < bc.inI1; i++) this.wTop[i] = -g.Q / aIn;
-      if (g.p.outlet === 'bottom') {
-        bc.outI1 = Math.max(2, Math.round(0.08 * Nr));
-        const aOut = Math.PI * this.rf[bc.outI1] ** 2;
-        for (let i = 0; i < bc.outI1; i++) this.wBot[i] = -g.Q / aOut;
-      } else {
-        const hOut = Math.max(2, Math.round(0.05 * Nz));
-        let j0 = g.p.outlet === 'side-top' ? Nz - hOut : Math.round(0.1 * Nz - hOut / 2);
-        j0 = Math.max(0, Math.min(Nz - hOut, j0));
-        bc.outJ0 = j0; bc.outJ1 = j0 + hOut;
-        const aOut = 2 * Math.PI * g.R * hOut * dz;
-        for (let j = j0; j < bc.outJ1; j++) this.uWall[j] = g.Q / aOut;
+      // prescribed outflow through each slot fixes the flow split
+      for (const o of g.outlets) {
+        const aOut = 2 * Math.PI * g.R * (o.j1 - o.j0) * dz;
+        for (let j = o.j0; j < o.j1; j++) this.uWall[j] = o.Q / aOut;
       }
     }
     this.applyBC(this.u, this.w);

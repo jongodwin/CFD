@@ -13,7 +13,7 @@
   --is-dark: 0;
   --bg: #f3f5f8; --surface: #ffffff; --surface-2: #e9edf2; --plot-bg: #fbfcfe;
   --ink: #121a23; --ink-2: #47525f; --ink-3: #6f7a88; --line: #d8dee6;
-  --accent: #1f6fd0; --accent-ink: #ffffff; --series-1: #2a78d6; --series-ref: #6f7a88;
+  --accent: #1f6fd0; --accent-ink: #ffffff; --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-ref: #6f7a88;
   --good: #14804f; --warn: #a36500; --crit: #c23434;
   --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-display: "Space Grotesk", "IBM Plex Sans", system-ui, sans-serif;
@@ -23,17 +23,18 @@
   --is-dark: 1; color-scheme: dark;
   --bg: #0e1319; --surface: #161d26; --surface-2: #202a35; --plot-bg: #121921;
   --ink: #e8edf3; --ink-2: #b4becb; --ink-3: #8491a0; --line: #2a3542;
-  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-ref: #8491a0;
+  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-ref: #8491a0;
   --good: #45c08b; --warn: #e0a233; --crit: #f07070;
 } }
 :root[data-theme="dark"] {
   --is-dark: 1; color-scheme: dark;
   --bg: #0e1319; --surface: #161d26; --surface-2: #202a35; --plot-bg: #121921;
   --ink: #e8edf3; --ink-2: #b4becb; --ink-3: #8491a0; --line: #2a3542;
-  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-ref: #8491a0;
+  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-ref: #8491a0;
   --good: #45c08b; --warn: #e0a233; --crit: #f07070;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font-ui); }
 .wrap { max-width: 1320px; margin: 0 auto; padding-block: 20px 48px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 20px; }
 header.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
@@ -95,6 +96,8 @@ figcaption b { color: var(--ink); font-weight: 600; display: block; font-size: 1
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); }
 .legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--series-1); vertical-align: middle; margin-right: 6px; }
 .legend i.ref { border-top: 2px dashed var(--series-ref); }
+.legend i.s2 { border-top-color: var(--series-2); } .legend i.s3 { border-top-color: var(--series-3); }
+.rail .hint { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--ink-3); }
 .tblwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); vertical-align: baseline; }
@@ -148,14 +151,14 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
         <p class="lede" id="rtdVerdict"></p>
         <div class="two">
           <figure>
-            <div class="legend"><span><i></i>Simulated</span><span><i class="ref"></i>Ideal CSTR</span></div>
+            <div class="legend" id="legE"></div>
             <canvas id="chE"></canvas>
             <figcaption><b>Exit age distribution E(θ)</b>Fraction of feed leaving per unit dimensionless time, θ = t/τ.</figcaption>
           </figure>
           <figure>
-            <div class="legend"><span><i></i>Simulated</span><span><i class="ref"></i>Ideal CSTR</span></div>
+            <div class="legend" id="legF"></div>
             <canvas id="chF"></canvas>
-            <figcaption><b>Cumulative distribution F(t), log time</b>Outlet response to a step change in the feed. The early part shows how fast feed first reaches the outlet.</figcaption>
+            <figcaption><b>Cumulative distribution F(t), log time</b>Outlet response to a step change in the feed. The early part shows how fast feed first reaches each outlet.</figcaption>
           </figure>
         </div>
         <div class="tblwrap"><table id="tblRtd"></table></div>
@@ -181,7 +184,7 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
           <ul>
             <li><b>Flow.</b> Incompressible Navier–Stokes with swirl on a 2-D axisymmetric (r, z) grid: van Leer advection, projection method with a direct pressure solve, mixing-length eddy viscosity and a power-law wall function. The liquid surface is flat and free-slip; the tank bottom is flat.</li>
             <li><b>Impeller and baffles.</b> Blades are a blade-element momentum source in the swept volume, so radial or axial pumping follows from blade angle and rotation. With dual impellers each one is its own source on the shared shaft, so their interaction (merging or separate circulation loops) comes out of the solved flow. Baffles are a drag on swirl in the annulus they occupy. Blade-to-blade and baffle-to-baffle detail, trailing vortices and surface vortexing are averaged out. Power and pumping numbers come from the solved field and typically land within about 30% of published values.</li>
-            <li><b>Feed and outlet.</b> In an axisymmetric model the feed is a ring at the liquid surface and a side outlet is a slot around the wall, so feed-jet momentum is understated.</li>
+            <li><b>Feed and outlets.</b> In an axisymmetric model the feed is a ring at the liquid surface and each discharge is a slot around the side wall, so feed-jet momentum is understated. With two outlets the flow split is imposed as fixed outflow rates, as with a pump or control valve on each line; an outlet whose height equals the liquid level acts as an overflow. The combined RTD is the flow-weighted mix of the two outlet streams.</li>
             <li><b>RTD and age.</b> A tracer step is transported on the frozen mean flow with turbulent diffusivity ν<sub>t</sub>/0.8 (first-order upwind, implicit in time). The mean of the simulated distribution is checked against V/Q.</li>
             <li><b>Solids.</b> Particles are not tracked. Terminal velocity uses Schiller–Naumann drag, hindered settling uses Richardson–Zaki, and the concentration map is a drift-flux balance (settling against turbulent dispersion) at the stated loading. The just-suspended speed is Zwietering's correlation with a geometry constant S estimated from impeller type, D/T and clearance; with dual impellers it uses the lower impeller, which governs off-bottom suspension. Solids do not feed back on the liquid flow.</li>
             <li><b>Dual impellers.</b> The Grenville blend time uses total shaft power referred to the lower impeller diameter, an approximation for multi-impeller shafts. Summed pumping counts flow that passes through both impellers twice.</li>

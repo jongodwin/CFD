@@ -20,6 +20,7 @@ Headless run (prints the metrics as JSON, used as a smoke test):
 ```
 node test/smoke.js '{"rpm": 200, "impType": "rushton", "impAngle": 90, "impBlades": 6}'
 node test/smoke.js '{"tankH": 2, "impCount": 2, "imp2C": 1.3}'   # dual impellers
+node test/smoke.js '{"outletCount": 2, "out1H": 0.1, "out2H": 1, "out1Frac": 30}'   # low side outlet + overflow
 ```
 
 ## Inputs
@@ -31,7 +32,7 @@ node test/smoke.js '{"tankH": 2, "impCount": 2, "imp2C": 1.3}'   # dual impeller
 | Agitator | single or dual impellers on one shaft, shaft speed |
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
-| Through-flow | flow rate, feed radius, outlet position |
+| Through-flow | flow rate, feed radius, one or two side-wall outlets, height of each outlet (equal to the liquid level for an overflow), share of the flow through each |
 | Solids | particle size, particle density, loading |
 | Numerics | grid resolution |
 
@@ -41,10 +42,10 @@ node test/smoke.js '{"tankH": 2, "impCount": 2, "imp2C": 1.3}'   # dual impeller
   circulation time, blend time (Grenville correlation), residence time.
 - **Static flow visuals**: streamlines over in-plane speed, velocity vectors, swirl velocity,
   local mean age, solids concentration. Hover for local values.
-- **RTD**: E(θ) and F(t) against an ideal CSTR, mean and variance, tanks-in-series equivalent,
+- **RTD**: E(θ) and F(t) against an ideal CSTR, combined and for each outlet, mean and variance, tanks-in-series equivalent,
   breakthrough and t10/t50/t90, early bypass, well-mixed volume fraction.
 - **Solids**: terminal and hindered settling velocity, Zwietering just-suspended speed and N/Njs,
-  axial concentration profile, cloud height, uniformity, bottom build-up, outlet-to-tank concentration ratio.
+  axial concentration profile, cloud height, uniformity, bottom build-up, outlet-to-tank concentration ratio for each outlet.
 
 ## Model
 
@@ -59,7 +60,9 @@ node test/smoke.js '{"tankH": 2, "impCount": 2, "imp2C": 1.3}'   # dual impeller
 ### Limits
 
 - Axisymmetric: blade-to-blade and baffle-to-baffle detail, trailing vortices and surface vortexing
-  are averaged out. The feed is a ring at the surface and a side outlet is a slot round the wall.
+  are averaged out. The feed is a ring at the surface and each outlet is a slot round the side wall.
+- With two outlets the flow split is imposed as fixed outflow rates (a pump or valve on each line), not
+  found from hydraulics.
 - Flat bottom, flat free surface, Newtonian liquid, no gas.
 - Power and pumping numbers come from the solved field and typically land within about 30% of
   published values (for example Rushton Np ≈ 4.3 against 5; pitched blade Np ≈ 1.1 against 1.3).
