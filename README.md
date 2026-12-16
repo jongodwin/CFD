@@ -13,6 +13,8 @@ python3 -m http.server 8000    # then open http://localhost:8000
 ```
 
 A default case solves on load in roughly 5–15 s. Change any input and press **Run simulation**.
+**Save as default** stores the current inputs in your browser, so the app opens and runs with them next
+time and **Reset** returns to them; **Restore original defaults** clears them.
 Right-click a map to save it as an image.
 
 Headless run (prints the metrics as JSON, used as a smoke test):

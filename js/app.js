@@ -437,10 +437,43 @@
     if (rerun) { rerun = false; run(); }
   }
 
+  // ---------- saved defaults: the viewer's own starting inputs, kept in this browser only
+  const STORE_KEY = 'cstr-flow-lab:defaults:v1';
+  function savedDefaults() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY), o = raw && JSON.parse(raw);
+      return o && typeof o === 'object' ? o : null;
+    } catch (e) { return null; }
+  }
+  // saved values over the built-in ones; inputs added in later versions keep their built-in value
+  function startDefaults() {
+    const saved = savedDefaults(), p = Object.assign({}, C.DEFAULTS);
+    if (saved) for (const k of Object.keys(C.DEFAULTS)) if (k in saved && typeof saved[k] === typeof C.DEFAULTS[k]) p[k] = saved[k];
+    return p;
+  }
+  function defaultsMsg(text, bad) {
+    const el = $('defaultsMsg');
+    el.textContent = text; el.hidden = !text; el.classList.toggle('bad', !!bad);
+  }
+  function syncDefaultsUi() { $('factoryDefaults').hidden = !savedDefaults(); }
+
   // ---------- boot
-  buildForm(); buildFigs(); setForm(C.DEFAULTS);
+  buildForm(); buildFigs(); setForm(startDefaults()); syncDefaultsUi();
+  if (savedDefaults()) defaultsMsg('Opened with your saved defaults.');
   $('form').addEventListener('submit', (ev) => { ev.preventDefault(); run(); });
-  $('reset').addEventListener('click', () => { setForm(C.DEFAULTS); markStale(); });
+  $('reset').addEventListener('click', () => { setForm(startDefaults()); markStale(); defaultsMsg(''); });
+  $('saveDefaults').addEventListener('click', () => {
+    let p;
+    try { p = readForm(); C.derive(p); } catch (e) { defaultsMsg(`Not saved: ${e.message}`, true); return; }
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(p)); } catch (e) { defaultsMsg('Not saved: this browser is blocking site storage for this page.', true); return; }
+    syncDefaultsUi();
+    defaultsMsg('Saved. The app now opens with these inputs in this browser, and Reset returns to them.');
+  });
+  $('factoryDefaults').addEventListener('click', () => {
+    try { localStorage.removeItem(STORE_KEY); } catch (e) { /* storage unavailable: nothing saved to remove */ }
+    setForm(C.DEFAULTS); markStale(); syncDefaultsUi();
+    defaultsMsg('Original defaults restored. Run the simulation to see their results.');
+  });
   function markStale() { let s = null; try { s = JSON.stringify(readForm()); } catch (e) { s = ''; } $('stale').hidden = running || s === lastParams; }
   $('form').addEventListener('input', markStale);
   for (const pre of ['imp', 'imp2']) {
