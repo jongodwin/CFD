@@ -33,8 +33,10 @@
     ], 'ring'],
     ['Agitator', [
       ['impCount', 'Impellers on shaft', 'select', [[1, 'Single impeller'], [2, 'Dual impellers']]],
+      ['speedMode', 'Speed setting', 'select', [['rpm', 'Shaft speed in rpm'], ['njs', 'Ratio to just-suspended speed (N/Njs)']]],
       ['rpm', 'Shaft speed', 'rpm', 1, 3000, 1],
-    ]],
+      ['njsRatio', 'N / Njs', '× Njs', 0.1, 10, 0.05],
+    ], 'agitator'],
     ['Impeller', [
       ['impType', 'Type', 'select', TYPES],
       ['impD', 'Diameter D', 'm', 0.02, 18, 0.01],
@@ -98,11 +100,26 @@
     const addHint = (fs, id, text) => { const h = document.createElement('p'); h.className = 'hint'; h.id = id; h.textContent = text; $(fs).appendChild(h); };
     addHint('fs_flow', 'outHint', '');
     addHint('fs_baffles', 'bafHint', 'Heights from the tank floor. A top at the liquid level gives full-height baffles.');
+    addHint('fs_agitator', 'speedHint', '');
     addHint('fs_ring', 'ringHint', 'A solid ring on the tank wall. Its flat underside turns the upward wall flow inward. Its top slopes down toward the centre, and solids slide off it when the slope is steeper than their angle of repose.');
     addHint('fs_tube', 'tubeHint', 'A thin tube around the shaft, open at the bottom. Set its top at the liquid level to make a stilling well, or lower to leave a gap for the flow to turn.');
   }
   let prevH = null;
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncRing(); syncSolidsLabel(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncRing(); syncSolidsLabel(); syncSpeed(); }
+  // speed setting: show the input in use, and what it means in rpm and N/Njs for the current inputs
+  function syncSpeed() {
+    const njs = $('p_speedMode').value === 'njs';
+    $('p_rpm').closest('.fld').hidden = njs;
+    $('p_njsRatio').closest('.fld').hidden = !njs;
+    let text = '';
+    try {
+      const g = C.derive(readForm()), Njs = g.js.Njs * 60;
+      if (Njs > 0) text = njs ? `Njs is ${fmt(Njs)} rpm for these solids and impeller, so the shaft turns at ${fmt(g.rpm)} rpm.` : `Njs is ${fmt(Njs)} rpm for these solids and impeller (N/Njs ${fmt(g.rpm / Njs)}).`;
+      else if (njs) text = 'N/Njs needs settling solids: feed solids above zero and particles denser than the liquid.';
+    } catch (e) { text = njs ? 'The rpm appears here once the inputs are valid.' : ''; }
+    $('speedHint').textContent = text;
+    $('speedHint').hidden = !text;
+  }
   function syncRing() {
     const on = $('p_ringOn').value === '1';
     for (const id of ['ringH', 'ringW', 'ringAngle']) $('p_' + id).closest('.fld').hidden = !on;
@@ -407,7 +424,7 @@
       ? `sum of both · N<sub>q</sub> ${ims.map((m) => fmt(m.Nq)).join(' / ')} (lower / upper)`
       : `N<sub>q</sub> ${fmt(hy.Nq)} (typical ${ims[0].typNq})`;
     const tiles = [
-      ['Reynolds number', fmt(g.Re), hy.regime + ', tip speed ' + fmt(g.tip) + ' m/s'],
+      ['Reynolds number', fmt(g.Re), `${hy.regime}, ${fmt(g.rpm)} rpm${g.speedFromNjs ? ` (${fmt(g.p.njsRatio)} × Njs)` : ''}, tip speed ${fmt(g.tip)} m/s`],
       ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', `N<sub>p</sub> ${g.dual ? 'total ' : ''}${fmt(hy.Np)} (typical ${fmt(hy.typNp, 2)}) · ${fmt(hy.pv)} W/m³`],
       ['Impeller pumping', fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', pumpNote],
       ['Circulation time', fmtTime(hy.tCirc), g.dt ? (Math.abs(hy.Qdt) < 1e-6 * Math.max(hy.Qimp, 1e-9) ? `${g.dt.well ? 'stilling well' : 'draft tube'}: no net flow through it` : `${g.dt.well ? 'stilling well' : 'draft tube'} carries ${fmt(Math.abs(hy.Qdt) * 3600)} m³/h ${hy.Qdt < 0 ? 'down' : 'up'}`) : hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
@@ -439,8 +456,20 @@
     $('run').classList.toggle('primary', !b);
     for (const id of ['kpis', 'secRtd', 'secSolids']) $(id).classList.toggle('dim', b);
     $('bar').hidden = !b;
+    renderBatch();
+  }
+  function prepResult(r) {
+    if (r.rtd) r.ageRel = Float64Array.from(r.rtd.age, (a) => a / r.rtd.tau);
+    if (r.solids) r.solRel = Float64Array.from(r.solids.cv, (c) => c / r.solids.cRef);
+    return r;
+  }
+  function solvedText(r) {
+    const g = r.g;
+    return `Solved in ${fmt(r.wallSeconds, 2)} s · ${fmt(g.rpm)} rpm${g.speedFromNjs ? ` (N/Njs ${fmt(g.p.njsRatio)})` : ''} · grid ${g.Nr} × ${g.Nz} · ${r.flow.steps.toLocaleString('en-US')} time steps · `
+      + (r.flow.converged ? (r.flow.unsteady ? 'flow statistically steady (oscillating loops, time-averaged)' : 'flow converged') : '<span class="err">flow still drifting at the time limit; results are a time average</span>');
   }
   async function run() {
+    if (batch && batch.running) return;
     if (running) { cancel = true; return; }
     let p;
     try { p = readForm(); C.derive(p); } catch (e) { $('statusText').innerHTML = `<span class="err">${e.message}</span>`; return; }
@@ -456,13 +485,11 @@
           if (solver && Date.now() - lastPrev > 400) { lastPrev = Date.now(); drawPreview(solver); }
         },
       });
-      if (r.rtd) { r.ageRel = Float64Array.from(r.rtd.age, (a) => a / r.rtd.tau); }
-      if (r.solids) { r.solRel = Float64Array.from(r.solids.cv, (c) => c / r.solids.cRef); }
+      prepResult(r);
       result = r; lastParams = JSON.stringify(p);
       setBusy(false);
       renderAll();
-      const g = r.g;
-      $('statusText').innerHTML = `Solved in ${fmt(r.wallSeconds, 2)} s · grid ${g.Nr} × ${g.Nz} · ${r.flow.steps.toLocaleString('en-US')} time steps · ` + (r.flow.converged ? (r.flow.unsteady ? 'flow statistically steady (oscillating loops, time-averaged)' : 'flow converged') : '<span class="err">flow still drifting at the time limit; results are a time average</span>');
+      $('statusText').innerHTML = solvedText(r);
     } catch (e) {
       setBusy(false);
       if (e.message === 'cancelled') { $('statusText').textContent = 'Run cancelled.'; if (result) drawMaps(); }
@@ -470,6 +497,132 @@
     }
     if (rerun) { rerun = false; run(); }
   }
+
+  // ---------- batch runs from a spreadsheet
+  const B = C.batch;
+  let batch = null; // { fileName, wb, sheet, parsed, rows: [{values, r}], running, stop }
+  const XL = () => window.XLSX;
+  function batchMsg(text, bad) { const el = $('bStatus'); el.textContent = text; el.classList.toggle('err', !!bad); }
+  // offer a file: through the claude.ai viewer's downloads capability, or an ordinary download elsewhere
+  async function offerFile(filename, data) {
+    if (window.claude && window.claude.use) {
+      const dl = await window.claude.use('downloads');
+      if (!dl) throw new Error('Saving files is not available in this view. Open the app in claude.ai, or run the spreadsheet from the command line.');
+      try { await dl.save({ filename, data }); return true; } catch (e) {
+        if (e && e.code === 'declined') return false;
+        if (e && e.code === 'rate_limited') throw new Error('A save is already waiting for confirmation. Finish it, then try again.');
+        throw new Error('The file could not be saved here' + (e && e.message ? ': ' + e.message : '.'));
+      }
+    }
+    const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    return true;
+  }
+  const xlsxBytes = (wb) => XL().write(wb, { bookType: 'xlsx', type: 'array' });
+  const BT_COLS = [['Speed (rpm)', 'rpm'], ['N/Njs', 'N/Njs'], ['Power (W)', 'Power, W'], ['RTD mean / tau', 'RTD mean/tau'], ['Solids out / solids in', 'Solids out/in'], ['Settled bed (% of volume)', 'Bed, %'], ['Suspension state', 'Suspension']];
+  const colIdx = (h) => B.RESULTS.findIndex(([x]) => x === h);
+  function renderBatch() {
+    const has = !!batch, busy = has && batch.running;
+    $('bRun').disabled = !has || (running && !busy);
+    $('bRun').textContent = busy ? 'Stop' : 'Run all rows';
+    $('bRun').classList.toggle('primary', !busy);
+    $('bOpen').disabled = busy; $('bTemplate').disabled = busy;
+    $('bSave').disabled = !has || busy || !batch.rows.some(Boolean);
+    $('run').disabled = busy;
+    $('bTableWrap').hidden = !has;
+    if (!has) return;
+    const t = $('bTable');
+    t.textContent = '';
+    const thead = t.createTHead().insertRow();
+    for (const h of ['Row', 'Run', 'Status', ...BT_COLS.map((c) => c[1]), '']) { const th = document.createElement('th'); th.textContent = h; thead.appendChild(th); }
+    const tb = t.createTBody();
+    batch.parsed.runs.forEach((run, k) => {
+      const tr = tb.insertRow(), done = batch.rows[k], vals = done ? done.values : null;
+      const cell = (text, num) => { const td = tr.insertCell(); td.textContent = text == null ? '' : String(text); if (num) td.className = 'n'; return td; };
+      cell(run.row + 1, true); cell(run.name);
+      const st = cell(vals ? (vals[0] === 'error' ? 'Error: ' + vals[1] : vals[0]) : batch.current === k ? 'running…' : run.error ? 'Error: ' + run.error : 'waiting');
+      if (vals && vals[0] === 'error') st.className = 'err';
+      for (const [h] of BT_COLS) cell(vals ? vals[colIdx(h)] : '', h !== 'Suspension state');
+      const td = tr.insertCell();
+      if (done && done.r) {
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'link'; btn.textContent = 'View';
+        btn.addEventListener('click', () => {
+          result = done.r; renderAll();
+          $('statusText').innerHTML = solvedText(done.r);
+          $('statusText').prepend(`Showing batch row ${run.row + 1}${run.name ? ' (' + run.name + ')' : ''} · `);
+          window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+        });
+        td.appendChild(btn);
+      }
+    });
+  }
+  async function openBatchFile(file) {
+    if (!XL()) { batchMsg('The spreadsheet reader did not load. Check the internet connection and reload the page.', true); return; }
+    try {
+      const wb = XL().read(await file.arrayBuffer(), { type: 'array' });
+      const sheet = B.runsSheet(XL(), wb);
+      let base; try { base = readForm(); } catch (e) { base = C.DEFAULTS; }
+      const parsed = B.readRuns(sheet.aoa, base);
+      if (!parsed.runs.length) throw new Error('The sheet has a header row but no runs below it.');
+      batch = { fileName: file.name, wb, sheet, parsed, rows: [], running: false, stop: false, current: -1 };
+      batchMsg(`${parsed.runs.length} run${parsed.runs.length === 1 ? '' : 's'} in sheet "${sheet.name}" of ${file.name}. Blank cells take the inputs on the left.`);
+    } catch (e) { batch = null; batchMsg(e.message, true); }
+    renderBatch();
+  }
+  async function runBatch() {
+    if (!batch) return;
+    if (batch.running) { batch.stop = true; return; }
+    if (running) return;
+    let base;
+    try { base = readForm(); } catch (e) { batchMsg('Fix the inputs on the left first, since blank cells take them. ' + e.message, true); return; }
+    batch.parsed = B.readRuns(batch.sheet.aoa, base);
+    batch.rows = []; batch.running = true; batch.stop = false; running = true;
+    renderBatch();
+    const runs = batch.parsed.runs, n = runs.length;
+    let failed = 0, done = 0;
+    for (let k = 0; k < n && !batch.stop; k++) {
+      const run = runs[k], label = `Run ${k + 1} of ${n}${run.name ? ` (${run.name})` : ''}`;
+      batch.current = k; renderBatch();
+      let values, r = null;
+      if (run.error) values = B.summarize(null, run.error);
+      else {
+        try {
+          C.derive(run.params);
+          r = prepResult(await C.simulate(run.params, { cancelled: () => batch.stop, progress: (x, text) => batchMsg(`${label}: ${text}… ${Math.round(x * 100)}%`) }));
+          values = B.summarize(r);
+        } catch (e) {
+          if (e.message === 'cancelled') break;
+          values = B.summarize(null, e.message);
+        }
+      }
+      if (values[0] === 'error') failed++;
+      done++;
+      B.writeResults(XL(), batch.sheet.ws, batch.parsed, run, values);
+      batch.rows[k] = { values, r };
+    }
+    const stopped = batch.stop;
+    batch.running = false; batch.current = -1; running = false;
+    renderBatch();
+    batchMsg(`${stopped ? 'Stopped after' : 'Finished'} ${done} of ${n} runs${failed ? `, ${failed} with errors` : ''}. Save the spreadsheet to keep the results.`, false);
+  }
+  $('bOpen').addEventListener('click', () => $('bFile').click());
+  $('bFile').addEventListener('change', () => { const f = $('bFile').files[0]; $('bFile').value = ''; if (f) openBatchFile(f); });
+  $('bRun').addEventListener('click', runBatch);
+  $('bTemplate').addEventListener('click', async () => {
+    if (!XL()) { batchMsg('The spreadsheet writer did not load. Check the internet connection and reload the page.', true); return; }
+    let base; try { base = readForm(); } catch (e) { base = C.DEFAULTS; }
+    try { if (await offerFile('cstr-variability-runs.xlsx', xlsxBytes(B.makeTemplate(XL(), base)))) batchMsg('Template saved. Its example rows use the inputs on the left; edit or add rows, then open it here.'); }
+    catch (e) { batchMsg(e.message, true); }
+  });
+  $('bSave').addEventListener('click', async () => {
+    if (!batch) return;
+    const name = batch.fileName.replace(/\.(xlsx|xls|csv)$/i, '') + '-results.xlsx';
+    try { if (await offerFile(name, xlsxBytes(batch.wb))) batchMsg(`Saved ${name}, with results in the columns from "Status" on.`); }
+    catch (e) { batchMsg(e.message, true); }
+  });
 
   // ---------- saved defaults: the viewer's own starting inputs, kept in this browser only
   const STORE_KEY = 'cstr-flow-lab:defaults:v1';
@@ -510,6 +663,8 @@
   });
   function markStale() { let s = null; try { s = JSON.stringify(readForm()); } catch (e) { s = ''; } $('stale').hidden = running || s === lastParams; }
   $('form').addEventListener('input', markStale);
+  $('form').addEventListener('input', syncSpeed);
+  $('form').addEventListener('change', syncSpeed);
   for (const pre of ['imp', 'imp2']) {
     $(`p_${pre}Type`).addEventListener('change', () => {
       const im = C.IMPELLERS[$(`p_${pre}Type`).value];

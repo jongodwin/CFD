@@ -298,10 +298,9 @@
     out.nRZ = (2.35 * (2 + 0.175 * Math.pow(out.ReP, 0.75))) / (1 + 0.175 * Math.pow(out.ReP, 0.75));
     out.vHind = out.vt * Math.pow(1 - out.cv, out.nRZ);
     out.settleTime = out.vHind > 0 ? g.H / out.vHind : Infinity;
-    // Zwietering just-suspended speed
-    const X = (100 * x) / Math.max(1 - x, 1e-9);
-    out.S = g.imp.s0 * Math.pow(g.T / g.D / 3, g.imp.sExp) * Math.exp(2.2 * (g.C / g.T - 0.25));
-    out.Njs = dRho > 0 && x > 0 ? (out.S * Math.pow(g.nu, 0.1) * Math.pow((GRAV * dRho) / rhoL, 0.45) * Math.pow(X, 0.13) * Math.pow(d, 0.2)) / Math.pow(g.D, 0.85) : 0;
+    // Zwietering just-suspended speed (computed once in derive, where it can also set the speed)
+    out.S = g.js.S;
+    out.Njs = g.js.Njs;
     out.ratio = out.Njs > 0 ? g.N / out.Njs : Infinity;
     out.rhoSlurry = 1 / (x / rhoS + (1 - x) / rhoL);
     out.rhoS = rhoS;
@@ -520,6 +519,13 @@
     const st = settling(g);
     const res = { g, flow: f, hydro: hy, settling: st, rtd: null, solids: null };
     if (g.Q > 0) res.rtd = await rtd(f, hy, phase(0.8, 0.92));
+    if (res.rtd) {
+      // share of the feed leaving within one circulation time (early bypass), overall and per outlet
+      const rt = res.rtd, Fat = (F, t) => { for (let q = 1; q < rt.t.length; q++) if (rt.t[q] >= t) return F[q - 1] + ((t - rt.t[q - 1]) / (rt.t[q] - rt.t[q - 1])) * (F[q] - F[q - 1]); return 1; };
+      rt.fEarly = Fat(rt.F, hy.tCirc);
+      rt.fEarlyIdeal = 1 - Math.exp(-hy.tCirc / rt.tau);
+      for (const o of rt.outlets) o.fEarly = Fat(o.F, hy.tCirc);
+    }
     res.solids = await solids(f, hy, st, phase(0.92, 1));
     res.suspension = suspensionState(st, res.solids, hy);
     res.wallSeconds = (Date.now() - t0) / 1000;

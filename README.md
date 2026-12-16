@@ -17,6 +17,33 @@ A default case solves on load in roughly 5–15 s. Change any input and press **
 time and **Reset** returns to them; **Restore original defaults** clears them.
 Right-click a map to save it as an image.
 
+### Batch runs from a spreadsheet
+
+`batch/variability-runs.xlsx` is a template: a **Runs** sheet with a column for every input, example
+rows, and result columns from **Status** on, plus an **Inputs guide** sheet. Put one case per row;
+blank input cells take the base case. To run it:
+
+- **In the app:** *Batch runs from a spreadsheet* → *Open spreadsheet…* → *Run all rows* →
+  *Save spreadsheet with results*. Blank cells take the inputs currently in the form. *View* shows
+  any finished row in the full results panels.
+- **From the command line** (needs `npm install` once):
+
+  ```
+  node batch/run-batch.js batch/variability-runs.xlsx                  # results written into the file
+  node batch/run-batch.js runs.xlsx --out runs-results.xlsx            # leave the input file unchanged
+  node batch/run-batch.js --template my-runs.xlsx                      # a fresh template
+  ```
+
+  Blank cells take the built-in defaults. Results are saved after every row.
+
+Saving rewrites the workbook, so cell formatting in the Runs sheet is not kept.
+
+### Speed as a ratio to the just-suspended speed
+
+*Speed setting* → *Ratio to just-suspended speed (N/Njs)* sets the shaft speed to the given multiple
+of the Zwietering just-suspended speed for the current solids and lower impeller. The form shows the
+resulting rpm before you run.
+
 Headless run (prints the metrics as JSON, used as a smoke test):
 
 ```
@@ -37,7 +64,7 @@ node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'
 | Baffles | count (0 = unbaffled), width, wall gap, bottom and top height (part-height baffles) |
 | Draft tube | none, or a draft tube with diameter, bottom height and top height; a top at the liquid level makes it a stilling well open only at the bottom |
 | Deflector ring | none, or a bevelled ring on the tank wall with underside height, width from the wall and top slope; the solids' angle of repose decides whether solids slide off its top |
-| Agitator | single or dual impellers on one shaft, shaft speed |
+| Agitator | single or dual impellers on one shaft; shaft speed in rpm, or as a ratio to the just-suspended speed (N/Njs) |
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
 | Through-flow | flow rate, feed radius, one or two side-wall outlets, height of each outlet (equal to the liquid level for an overflow), share of the flow through each |

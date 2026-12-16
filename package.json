@@ -1,0 +1,12 @@
+{
+  "name": "cstr-flow-lab",
+  "private": true,
+  "description": "Axisymmetric CFD of a stirred tank with RTD and solids suspension metrics",
+  "scripts": {
+    "test": "node test/smoke.js",
+    "batch": "node batch/run-batch.js"
+  },
+  "dependencies": {
+    "xlsx": "0.18.5"
+  }
+}

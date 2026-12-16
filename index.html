@@ -68,6 +68,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.ghost { background: transparent; }
 .row { display: flex; gap: 8px; } .row > * { flex: 1; }
 .defaults { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.batchbar { display: flex; flex-wrap: wrap; gap: 8px; }
+#bStatus { margin: 0; font-size: 13px; }
+button:disabled { opacity: 0.5; cursor: default; }
+#bTable td.err { color: var(--crit); }
 button.link { background: none; border: 0; padding: 2px 0; color: var(--accent); font-weight: 500; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
 #defaultsMsg { font-size: 12px; color: var(--ink-2); }
 #defaultsMsg.bad { color: var(--crit); }
@@ -186,6 +190,20 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
         </div>
       </section>
 
+      <section id="secBatch">
+        <h2>Batch runs from a spreadsheet</h2>
+        <p class="lede">Put a different case in each row of a spreadsheet and run them all. The template has a column for every input and example rows; blank cells take the inputs on the left. Results are written into the same rows, in the columns from “Status” on, and you save the spreadsheet with them.</p>
+        <div class="batchbar">
+          <button type="button" id="bTemplate">Save template (.xlsx)</button>
+          <button type="button" id="bOpen">Open spreadsheet…</button>
+          <input type="file" id="bFile" accept=".xlsx,.xls,.csv" hidden>
+          <button type="button" class="primary" id="bRun" disabled>Run all rows</button>
+          <button type="button" id="bSave" disabled>Save spreadsheet with results</button>
+        </div>
+        <p id="bStatus" class="muted" role="status">Start from the template, or open a spreadsheet saved from it.</p>
+        <div class="tblwrap" id="bTableWrap" hidden><table id="bTable"></table></div>
+      </section>
+
       <section>
         <h2>Model and assumptions</h2>
         <details>
@@ -207,8 +225,10 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
   </div>
 </div>
 <div id="tip" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="js/solver.js"></script>
 <script src="js/analysis.js"></script>
+<script src="js/batch.js"></script>
 <script src="js/render.js"></script>
 <script src="js/app.js"></script>
 </body>

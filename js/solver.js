@@ -26,13 +26,25 @@
     baffleN: 4, baffleW: 10, baffleGap: 1.5, baffleBot: 0, baffleTop: 1.0,
     draftTube: 0, dtD: 0.5, dtBot: 0.1, dtTop: 0.8,
     ringOn: 0, ringH: 0.45, ringW: 0.1, ringAngle: 45,
-    impType: 'pbt', impD: 0.4, impC: 0.25, impBlades: 4, impWD: 0.2, impAngle: 45, impDir: 'down', rpm: 150,
+    impType: 'pbt', impD: 0.4, impC: 0.25, impBlades: 4, impWD: 0.2, impAngle: 45, impDir: 'down', speedMode: 'rpm', rpm: 150, njsRatio: 1.2,
     impCount: 1,
     imp2Type: 'pbt', imp2D: 0.4, imp2C: 0.65, imp2Blades: 4, imp2WD: 0.2, imp2Angle: 45, imp2Dir: 'down',
     mu: 1.0, rho: 1000,
     flow: 2.0, inletPos: 0.7, outletCount: 2, out1H: 0.1, out2H: 1.0, out1Frac: 50,
     dp: 150, rhoS: 2650, wt: 10, repose: 35,
     res: 40,
+  };
+
+  /**
+   * Zwietering just-suspended speed for the lower impeller, at the feed (or loading) concentration.
+   * Needs g.p, g.T, g.D, g.C, g.imp, g.rho and g.nu. Njs is in rev/s; 0 when nothing settles.
+   */
+  CSTR.justSuspended = function (g) {
+    const p = g.p, d = p.dp * 1e-6, dRho = p.rhoS - g.rho, x = Math.min(0.7, Math.max(0, p.wt / 100));
+    const X = (100 * x) / Math.max(1 - x, 1e-9);
+    const S = g.imp.s0 * Math.pow(g.T / g.D / 3, g.imp.sExp) * Math.exp(2.2 * (g.C / g.T - 0.25));
+    const Njs = dRho > 0 && x > 0 && d > 0 ? (S * Math.pow(g.nu, 0.1) * Math.pow((9.81 * dRho) / g.rho, 0.45) * Math.pow(X, 0.13) * Math.pow(d, 0.2)) / Math.pow(g.D, 0.85) : 0;
+    return { S, Njs };
   };
 
   /** Convert UI parameters to SI and derive the grid. Throws on impossible geometry. */
@@ -64,13 +76,21 @@
     const lo = g.imps[0];
     g.D = lo.D; g.imp = lo.imp; g.beta = lo.beta; g.nBlades = lo.nBlades; g.Wblade = lo.Wblade; g.Wproj = lo.Wproj; g.C = lo.C; g.dirSign = lo.dirSign;
     g.Dmax = Math.max(...g.imps.map((m) => m.D));
-    g.N = p.rpm / 60;
-    if (!(g.N > 0)) throw new Error('Agitator speed must be greater than zero.');
-    g.omega = 2 * Math.PI * g.N;
     g.rho = p.rho;
     g.mu = p.mu * 1e-3;
     if (!(g.rho > 0 && g.mu > 0)) throw new Error('Fluid density and viscosity must be positive.');
     g.nu = g.mu / g.rho;
+    // shaft speed: set directly, or as a ratio to the Zwietering just-suspended speed
+    g.js = CSTR.justSuspended(g);
+    g.speedFromNjs = p.speedMode === 'njs';
+    if (g.speedFromNjs) {
+      if (!(g.js.Njs > 0)) throw new Error("Setting the speed as N/Njs needs settling solids: feed solids above zero and particles denser than the liquid.");
+      if (!(p.njsRatio > 0)) throw new Error('The N/Njs ratio must be greater than zero.');
+      g.N = p.njsRatio * g.js.Njs;
+    } else g.N = p.rpm / 60;
+    if (!(g.N > 0)) throw new Error('Agitator speed must be greater than zero.');
+    g.rpm = g.N * 60;
+    g.omega = 2 * Math.PI * g.N;
     g.Q = Math.max(0, p.flow) / 3600;
     g.V = Math.PI * g.R * g.R * g.H;
     g.tau = g.Q > 0 ? g.V / g.Q : Infinity;
