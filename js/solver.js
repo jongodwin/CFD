@@ -25,12 +25,13 @@
     tankD: 1.0, tankH: 1.0,
     baffleN: 4, baffleW: 10, baffleGap: 1.5, baffleBot: 0, baffleTop: 1.0,
     draftTube: 0, dtD: 0.5, dtBot: 0.1, dtTop: 0.8,
+    ringOn: 0, ringH: 0.45, ringW: 0.1, ringAngle: 45,
     impType: 'pbt', impD: 0.4, impC: 0.25, impBlades: 4, impWD: 0.2, impAngle: 45, impDir: 'down', rpm: 150,
     impCount: 1,
     imp2Type: 'pbt', imp2D: 0.4, imp2C: 0.65, imp2Blades: 4, imp2WD: 0.2, imp2Angle: 45, imp2Dir: 'down',
     mu: 1.0, rho: 1000,
     flow: 2.0, inletPos: 0.7, outletCount: 2, out1H: 0.1, out2H: 1.0, out1Frac: 50,
-    dp: 150, rhoS: 2650, wt: 10,
+    dp: 150, rhoS: 2650, wt: 10, repose: 35,
     res: 40,
   };
 
@@ -135,6 +136,36 @@
       if (nOut === 2 && g.outlets[0].j0 < g.outlets[1].j1 && g.outlets[1].j0 < g.outlets[0].j1) {
         throw new Error(`The two outlets overlap. Separate their heights by at least ${+(hOut * g.dz).toPrecision(2)} m.`);
       }
+    }
+
+    // deflector ring: solid ring on the tank wall with a horizontal underside and a top that slopes down
+    // toward the centre (one cell thick at its inner edge, thickest at the wall), as a staircase of cells
+    g.ring = null; g.solid = null;
+    if (Math.round(p.ringOn) === 1) {
+      const ang = Math.min(75, Math.max(0, p.ringAngle)), tanA = Math.tan((ang * Math.PI) / 180);
+      const iIn = Math.round((g.R - p.ringW) / g.dr), jLo = Math.round(p.ringH / g.dz);
+      if (!(Nr - iIn >= 2)) throw new Error(`The deflector ring must stick out at least ${m3(2 * g.dr)} m from the wall at this grid.`);
+      if (iIn < 2) throw new Error('The deflector ring is wider than the tank radius. Make it narrower.');
+      if (jLo < 2) throw new Error(`Raise the deflector ring at least ${m3(2 * g.dz)} m above the tank floor.`);
+      const rIn = iIn * g.dr, solid = new Uint8Array(Nr * Nz), cols = [];
+      let jTop = jLo + 1;
+      for (let i = iIn; i < Nr; i++) {
+        const jHi = Math.max(jLo + 1, Math.round((jLo * g.dz + g.dz + ((i + 0.5) * g.dr - rIn) * tanA) / g.dz));
+        cols.push({ i, jHi });
+        jTop = Math.max(jTop, jHi);
+        for (let j = jLo; j < Math.min(jHi, Nz); j++) solid[j * Nr + i] = 1;
+      }
+      if (jTop > Nz - 2) throw new Error('The deflector ring reaches the liquid surface. Lower it, make it narrower or reduce its slope.');
+      const zb = jLo * g.dz, zt = jTop * g.dz;
+      for (const m of g.imps) if (m.zHi > zb && m.zLo < zt && m.rTip >= rIn - g.dr) throw new Error(`The deflector ring hits the ${m.label.toLowerCase()}. Make the ring narrower or move it.`);
+      if (g.dt && g.dt.zt > zb && g.dt.zb < zt && g.dt.r >= rIn - g.dr) throw new Error('The deflector ring touches the draft tube. Make the ring narrower or the tube smaller.');
+      for (const o of g.outlets) if (o.j0 < cols[cols.length - 1].jHi && o.j1 > jLo) throw new Error(`${o.name} is blocked by the deflector ring. Move the outlet or the ring.`);
+      let vs = 0;
+      for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) if (solid[j * Nr + i]) vs += 2 * Math.PI * (i + 0.5) * g.dr * g.dr * g.dz;
+      g.ring = { rIn, w: g.R - rIn, zb, zt, edge: g.dz, angle: ang, tanA, repose: p.repose, slides: ang >= p.repose, cols, iIn, jLo, jTop, volume: vs };
+      g.solid = solid;
+      g.V -= vs; // liquid volume
+      g.tau = g.Q > 0 ? g.V / g.Q : Infinity;
     }
 
     // a-priori turnover time used to size the run
@@ -253,10 +284,16 @@
 
     // ---- mixing length
     this.lm2 = new Float64Array(nc);
+    let solidCells = null;
+    if (g.solid) { solidCells = []; for (let c = 0; c < nc; c++) if (g.solid[c]) solidCells.push([this.rc[c % Nr], (Math.floor(c / Nr) + 0.5) * dz]); }
     const lMax = 0.0154 * g.Dmax + 0.0084 * g.T;
     for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) {
       let d = Math.min(g.R - this.rc[i], (j + 0.5) * dz);
       if (g.dt && j >= g.dt.jw0 && j < g.dt.jw1) d = Math.min(d, Math.abs(this.rc[i] - g.dt.r));
+      if (solidCells) {
+        if (g.solid[j * Nr + i]) d = 0;
+        else for (const s of solidCells) d = Math.min(d, Math.max(0, Math.hypot(s[0] - this.rc[i], s[1] - (j + 0.5) * dz) - 0.5 * Math.min(dr, dz)));
+      }
       const l = Math.min(0.41 * d, lMax);
       this.lm2[j * Nr + i] = l * l;
     }
@@ -481,6 +518,7 @@
     }
 
     // ---- projection
+    if (this.walls) for (const c of this.walls.cells) gn[c] = 0;
     this.projectWalls(un, wn, dt);
     this.u = un; this.un = u; this.w = wn; this.wn = w; this.gam = gn; this.gn = gam;
     const G2 = this.gam, vv = this.v;
@@ -489,28 +527,50 @@
   };
 
   /**
-   * Internal walls (the draft tube) by a capacitance-matrix projection: project, find the
-   * normal velocity left on the wall faces, and add the face sources that cancel it exactly.
-   * C[m][n] = velocity at wall face m after projecting a unit velocity at wall face n.
+   * Internal walls (draft tube) and solid obstacles (deflector ring) by a capacitance-matrix projection:
+   * project, read the normal velocity left on the constrained faces, and add the face sources that
+   * cancel it exactly. C[m][n] = velocity at constrained face m after projecting a unit velocity at face n.
+   * The constrained faces are the tube wall and the faces between fluid and solid cells. A solid region's
+   * own pressure level is arbitrary (C is singular in that direction), so C gets a tiny diagonal shift.
    */
   FlowSolver.prototype.setupWalls = function () {
-    const g = this.g, dt = g.dt;
+    const g = this.g, tube = g.dt, solid = g.solid;
     this.walls = null;
-    if (!dt) return;
-    const Nr = this.Nr, Nz = this.Nz, NU = Nr + 1, n = dt.jw1 - dt.jw0;
+    if (!tube && !solid) return;
+    const Nr = this.Nr, Nz = this.Nz, NU = Nr + 1;
+    const uF = [], wF = [], uZ = [], wZ = [], cells = [];
+    if (tube) for (let j = tube.jw0; j < tube.jw1; j++) { uF.push(j * NU + tube.iw); uZ.push(j * NU + tube.iw); }
+    if (solid) {
+      const S = (j, i) => solid[j * Nr + i] === 1;
+      for (let c = 0; c < Nr * Nz; c++) if (solid[c]) cells.push(c);
+      for (let j = 0; j < Nz; j++) for (let i = 1; i < Nr; i++) {
+        const a = S(j, i - 1), b = S(j, i);
+        if (a || b) uZ.push(j * NU + i);
+        if (a !== b) uF.push(j * NU + i);
+      }
+      for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
+        const a = S(j - 1, i), b = S(j, i);
+        if (a || b) wZ.push(j * Nr + i);
+        if (a !== b) wF.push(j * Nr + i);
+      }
+    }
+    const nU = uF.length, n = nU + wF.length;
     const W = {
-      iw: dt.iw, jw0: dt.jw0, jw1: dt.jw1, n, face: new Int32Array(n), q: new Float64Array(n),
-      u0: new Float64Array(NU * Nz), w0: new Float64Array(Nr * (Nz + 1)), nuIn: new Float64Array(Nz).fill(g.nu), nuOut: new Float64Array(Nz).fill(g.nu),
-      lu: new Float64Array(n * n), piv: new Int32Array(n),
+      iw: tube ? tube.iw : -1, jw0: tube ? tube.jw0 : 0, jw1: tube ? tube.jw1 : 0, n, nU,
+      uF: Int32Array.from(uF), wF: Int32Array.from(wF), uZ: Int32Array.from(uZ), wZ: Int32Array.from(wZ), cells: Int32Array.from(cells),
+      q: new Float64Array(n), u0: new Float64Array(NU * Nz), w0: new Float64Array(Nr * (Nz + 1)),
+      nuIn: new Float64Array(Nz).fill(g.nu), nuOut: new Float64Array(Nz).fill(g.nu), lu: new Float64Array(n * n), piv: new Int32Array(n),
     };
-    for (let m = 0; m < n; m++) W.face[m] = (dt.jw0 + m) * NU + dt.iw;
     const uS = new Float64Array(NU * Nz), wS = new Float64Array(Nr * (Nz + 1));
     for (let c = 0; c < n; c++) {
       uS.fill(0); wS.fill(0);
-      uS[W.face[c]] = 1;
+      if (c < nU) uS[W.uF[c]] = 1; else wS[W.wF[c - nU]] = 1;
       this.project(uS, wS, 1);
-      for (let m = 0; m < n; m++) W.lu[m * n + c] = uS[W.face[m]];
+      for (let m = 0; m < n; m++) W.lu[m * n + c] = m < nU ? uS[W.uF[m]] : wS[W.wF[m - nU]];
     }
+    let dMax = 0;
+    for (let m = 0; m < n; m++) dMax = Math.max(dMax, Math.abs(W.lu[m * n + m]));
+    for (let m = 0; m < n; m++) W.lu[m * n + m] += 1e-9 * dMax;
     luFactor(W.lu, W.piv, n);
     this.walls = W;
   };
@@ -518,14 +578,18 @@
   FlowSolver.prototype.projectWalls = function (u, w, dt) {
     const W = this.walls;
     if (!W) return this.project(u, w, dt);
+    const nU = W.nU, q = W.q;
     W.u0.set(u); W.w0.set(w);
     this.project(u, w, dt);
-    for (let m = 0; m < W.n; m++) W.q[m] = -u[W.face[m]];
-    luSolve(W.lu, W.piv, W.n, W.q);
+    for (let m = 0; m < nU; m++) q[m] = -u[W.uF[m]];
+    for (let m = nU; m < W.n; m++) q[m] = -w[W.wF[m - nU]];
+    luSolve(W.lu, W.piv, W.n, q);
     u.set(W.u0); w.set(W.w0);
-    for (let m = 0; m < W.n; m++) u[W.face[m]] += W.q[m];
+    for (let m = 0; m < nU; m++) u[W.uF[m]] += q[m];
+    for (let m = nU; m < W.n; m++) w[W.wF[m - nU]] += q[m];
     this.project(u, w, dt);
-    for (let m = 0; m < W.n; m++) u[W.face[m]] = 0;
+    for (const k of W.uZ) u[k] = 0;
+    for (const k of W.wZ) w[k] = 0;
   };
 
   // dense LU with partial pivoting (row-major, in place)

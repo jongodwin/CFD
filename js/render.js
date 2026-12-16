@@ -59,9 +59,9 @@
     if (spec.field) {
       const off = document.createElement('canvas');
       off.width = Nr; off.height = Nz;
-      const octx = off.getContext('2d'), img = octx.createImageData(Nr, Nz), span = spec.max - spec.min || 1;
+      const octx = off.getContext('2d'), img = octx.createImageData(Nr, Nz), span = spec.max - spec.min || 1, bg = hex(plotBg);
       for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) {
-        const c = ramp((spec.field[j * Nr + i] - spec.min) / span), q = ((Nz - 1 - j) * Nr + i) * 4;
+        const k = j * Nr + i, c = g.solid && g.solid[k] ? bg : ramp((spec.field[k] - spec.min) / span), q = ((Nz - 1 - j) * Nr + i) * 4;
         img.data[q] = c[0]; img.data[q + 1] = c[1]; img.data[q + 2] = c[2]; img.data[q + 3] = 255;
       }
       octx.putImageData(img, 0, 0);
@@ -91,6 +91,18 @@
         ctx.strokeRect(Math.min(x0, x1) + 0.5, Y(g.bafTop) + 0.5, Math.abs(x1 - x0) - 1, bh - 1);
         ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
+    }
+    // deflector ring: flat underside, top sloping down toward the centre, one cell thick at the inner edge
+    if (g.ring) {
+      const rg = g.ring, zEdge = rg.zb + rg.edge, zWall = Math.min(g.H, zEdge + (g.R - rg.rIn) * rg.tanA);
+      ctx.strokeStyle = ink; ctx.fillStyle = ink; ctx.lineWidth = 1.25; ctx.lineJoin = 'round';
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + sgn * rg.rIn * scale, Y(rg.zb)); ctx.lineTo(cx + sgn * g.R * scale, Y(rg.zb));
+        ctx.lineTo(cx + sgn * g.R * scale, Y(zWall)); ctx.lineTo(cx + sgn * rg.rIn * scale, Y(zEdge)); ctx.closePath();
+        ctx.globalAlpha = 0.55; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+      }
+      ctx.lineWidth = 1;
     }
     // draft tube walls
     if (g.dt) {

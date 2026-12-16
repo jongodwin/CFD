@@ -4,7 +4,7 @@
   const C = window.CSTR, fmt = C.fmt, $ = (id) => document.getElementById(id);
 
   const TYPES = Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label]);
-  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount', 'draftTube'];
+  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount', 'draftTube', 'ringOn'];
   // heights that sit at the liquid level follow it when the liquid height changes
   const LEVEL_LINKED = ['baffleTop', 'out1H', 'out2H', 'dtTop'];
   const GROUPS = [
@@ -25,6 +25,12 @@
       ['dtBot', 'Bottom height', 'm', 0, 40, 0.01],
       ['dtTop', 'Top height', 'm', 0, 40, 0.01],
     ], 'tube'],
+    ['Deflector ring', [
+      ['ringOn', 'Deflector ring', 'select', [[0, 'None'], [1, 'Bevelled ring on the tank wall']]],
+      ['ringH', 'Underside height', 'm', 0, 40, 0.01],
+      ['ringW', 'Width from wall', 'm', 0.01, 10, 0.01],
+      ['ringAngle', 'Top slope', '°', 0, 75, 1],
+    ], 'ring'],
     ['Agitator', [
       ['impCount', 'Impellers on shaft', 'select', [[1, 'Single impeller'], [2, 'Dual impellers']]],
       ['rpm', 'Shaft speed', 'rpm', 1, 3000, 1],
@@ -63,6 +69,7 @@
       ['dp', 'Particle size', 'µm', 1, 20000, 1],
       ['rhoS', 'Particle density', 'kg/m³', 500, 20000, 10],
       ['wt', 'Feed solids', 'wt %', 0, 60, 0.5],
+      ['repose', 'Angle of repose', '°', 10, 60, 1],
     ]],
     ['Numerics', [
       ['res', 'Grid', 'select', [[28, 'Fast (28 radial cells)'], [40, 'Standard (40)'], [56, 'Fine (56, slow)']]],
@@ -91,10 +98,16 @@
     const addHint = (fs, id, text) => { const h = document.createElement('p'); h.className = 'hint'; h.id = id; h.textContent = text; $(fs).appendChild(h); };
     addHint('fs_flow', 'outHint', '');
     addHint('fs_baffles', 'bafHint', 'Heights from the tank floor. A top at the liquid level gives full-height baffles.');
+    addHint('fs_ring', 'ringHint', 'A solid ring on the tank wall. Its flat underside turns the upward wall flow inward. Its top slopes down toward the centre, and solids slide off it when the slope is steeper than their angle of repose.');
     addHint('fs_tube', 'tubeHint', 'A thin tube around the shaft, open at the bottom. Set its top at the liquid level to make a stilling well, or lower to leave a gap for the flow to turn.');
   }
   let prevH = null;
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncSolidsLabel(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncRing(); syncSolidsLabel(); }
+  function syncRing() {
+    const on = $('p_ringOn').value === '1';
+    for (const id of ['ringH', 'ringW', 'ringAngle']) $('p_' + id).closest('.fld').hidden = !on;
+    $('ringHint').hidden = !on;
+  }
   function syncTube() {
     const on = $('p_draftTube').value === '1';
     for (const id of ['dtD', 'dtBot', 'dtTop']) $('p_' + id).closest('.fld').hidden = !on;
@@ -168,6 +181,7 @@
         const pr = C.tankProbe(cv, ev);
         if (!pr) return hideTip();
         const r = result, c = pr.c;
+        if (r.g.solid && r.g.solid[c]) return showTip(ev, `r ${fmt(pr.r)} m   z ${fmt(pr.z)} m\ndeflector ring`);
         let t = `r ${fmt(pr.r)} m   z ${fmt(pr.z)} m\nradial ${fmt(r.hydro.uc[c], 2)}  axial ${fmt(r.hydro.wc[c], 2)}  swirl ${fmt(r.flow.v[c], 2)} m/s`;
         if (m.id === 'age' && r.rtd) t += `\nmean age ${fmtTime(r.rtd.age[c])} (${fmt(r.ageRel[c], 4)} τ)`;
         if (m.id === 'solids' && r.solids) t += `\nsolids ${fmt(r.solids.cv[c] * 100)} vol %  (${fmt(r.solRel[c])} × ${r.solids.refIsFeed ? 'feed' : 'loading'})`;
@@ -176,9 +190,9 @@
       cv.addEventListener('mouseleave', hideTip);
     }
   }
-  function range(arr, zero, abs) {
+  function range(arr, zero, abs, solid) {
     let lo = Infinity, hi = -Infinity;
-    for (let q = 0; q < arr.length; q++) { const v = abs ? Math.abs(arr[q]) : arr[q]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (let q = 0; q < arr.length; q++) { if (solid && solid[q]) continue; const v = abs ? Math.abs(arr[q]) : arr[q]; if (v < lo) lo = v; if (v > hi) hi = v; }
     if (zero) lo = 0;
     if (!(hi > lo)) hi = lo + (Math.abs(lo) || 1) * 1e-3;
     return [lo, hi];
@@ -192,7 +206,7 @@
       if (!show) continue;
       const spec = { overlay: m.overlay, unit: m.unit };
       if (field) {
-        const [lo, hi] = range(field, m.zero, m.abs);
+        const [lo, hi] = range(field, m.zero, m.abs, result.g.solid);
         spec.field = field; spec.min = lo; spec.max = hi;
         if (m.id === 'solids') {
           const so = result.solids;
@@ -317,6 +331,15 @@
       } else v += `${cont ? ', with' : 'There is'} no settled bed.`;
       if (cont && so.outlets.length > 1) v += ' ' + so.outlets.map((o) => `${o.label} carries ${pct(o.share)} of the solids at ${fmt(o.ratio)} × the feed concentration`).join('; ') + '.';
     }
+    if (so && g.ring) {
+      const rg = g.ring, ri = so.ring, hy = r.hydro;
+      if (ri.deposit) v += ` Solids build up on the deflector ring: its ${fmt(rg.angle)}° top is shallower than the ${fmt(rg.repose)}° angle of repose and the flow over it is too weak to lift them, so a deposit of about ${fmt(ri.depositKg)} kg grows until its surface reaches the angle of repose.`;
+      else if (rg.slides) v += ` The deflector ring's ${fmt(rg.angle)}° top is steeper than the ${fmt(rg.repose)}° angle of repose, so solids slide off it and it stays clear.`;
+      else if (ri.scoured) v += ` The deflector ring's top is shallower than the angle of repose, but the flow over it is strong enough to lift solids off, so it stays clear.`;
+      else v += ' No solids reach the deflector ring\'s top, so it stays clear.';
+      v += ` Just above the ring, near the wall, the upward flow is ${fmt(hy.ringUpAbove, 2)} m/s (${fmt(hy.ringUpBelow, 2)} m/s just below) and the solids are ${fmt(ri.wallAbove)} × the ${refName} concentration (${fmt(ri.wallBelow)} × just below).`;
+    }
+    if (so && so.tube) v += ` Inside the ${g.dt.well ? 'stilling well' : 'draft tube'} the solids average ${fmt(so.tube.mean)} × the ${refName} concentration.`;
     if (st.Njs > 0) v += ` The agitator runs at ${pct(st.ratio)} of the Zwietering just-suspended speed (${fmt(st.Njs * 60)} rpm).`;
     $('solVerdict').innerHTML = v;
     $('chS').closest('figure').hidden = !so;
@@ -362,6 +385,17 @@
         ['Solids in the lowest 10% of height', pct(so.lowMassFraction) + ' of inventory'],
       );
       if (cont) for (const o of so.outlets) ss.push([`${o.label}: concentration / share of solids`, `${fmt(o.ratio)} × feed / ${pct(o.share)}`]);
+      if (g.ring) {
+        const rg = g.ring, ri = so.ring, hy = r.hydro;
+        ss.push(
+          ['Deflector ring: upward wall velocity below / above', `${fmt(hy.ringUpBelow, 2)} / ${fmt(hy.ringUpAbove, 2)} m/s`],
+          ['Deflector ring: solids near the wall below / above', `${fmt(ri.wallBelow)} / ${fmt(ri.wallAbove)} × ${refName}`],
+          ['Deflector ring: top slope / angle of repose', `${fmt(rg.angle)}° / ${fmt(rg.repose)}° (${rg.slides ? 'solids slide off' : 'solids do not slide'})`],
+          ['Deflector ring: friction velocity over the top / needed to lift solids', `${fmt(ri.uStarMin, 2)} / ${fmt(ri.uStarCrit, 2)} m/s`],
+          ['Deflector ring: top surface', ri.deposit ? `deposit of about ${fmt(ri.depositKg)} kg` : rg.slides ? 'clear: solids slide off' : ri.scoured ? 'clear: the flow lifts solids off' : 'clear: no solids reach it'],
+        );
+      }
+      if (so.tube) ss.push([`Solids inside the ${g.dt.well ? 'stilling well' : 'draft tube'}`, `${fmt(so.tube.mean)} × ${refName}`]);
       html += '<thead><tr><th>Long-term steady state</th><th class="n"></th></tr></thead><tbody>' + ss.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
     }
     $('tblSol').innerHTML = html;
@@ -487,6 +521,7 @@
   $('p_impCount').addEventListener('change', () => { syncDual(); markStale(); });
   for (const id of ['outletCount', 'out1Frac']) $('p_' + id).addEventListener('input', syncOutlets);
   $('p_draftTube').addEventListener('change', () => { syncTube(); markStale(); });
+  $('p_ringOn').addEventListener('change', () => { syncRing(); markStale(); });
   $('p_flow').addEventListener('input', syncSolidsLabel);
   $('p_tankH').addEventListener('change', () => {
     const h = +$('p_tankH').value;

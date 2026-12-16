@@ -57,21 +57,23 @@
    * slip: optional downward settling velocity (>= 0) at interior z-faces. Settling is a separate flux,
    * always taken from the cell above, so its upwind direction never flips with the liquid flow.
    */
-  function buildOperator(f, Dc, slip) {
+  function buildOperator(f, Dc, slip, extra) {
     const { Nr, Nz, rc, rf, u, w, g } = f, NU = Nr + 1, dr = g.dr, dz = g.dz;
     const N = Nr * Nz, b = Nr, wd = 2 * b + 1;
     const ab = new Float64Array(N * wd), src = new Float64Array(N), outlets = [];
     const add = (r, c, val) => { ab[r * wd + (c - r + b)] += val; };
-    const tube = g.dt;
+    const tube = g.dt, solid = g.solid;
     for (let j = 0; j < Nz; j++) for (let i = 1; i < Nr; i++) {
       if (tube && i === tube.iw && j >= tube.jw0 && j < tube.jw1) continue; // no transport through the draft tube wall
       const R = j * Nr + i, L = R - 1;
+      if (solid && (solid[L] || solid[R])) continue; // nor into the deflector ring
       const F = u[j * NU + i] * rf[i] * dz, D = (0.5 * (Dc[L] + Dc[R]) * rf[i] * dz) / dr;
       const fp = Math.max(F, 0), fm = Math.max(-F, 0);
       add(L, L, fp + D); add(L, R, -fm - D); add(R, R, fm + D); add(R, L, -fp - D);
     }
     for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
       const Up = j * Nr + i, Lo = Up - Nr;
+      if (solid && (solid[Lo] || solid[Up])) continue;
       const F = w[Up] * rc[i] * dr, D = (0.5 * (Dc[Lo] + Dc[Up]) * rc[i] * dr) / dz;
       const fp = Math.max(F, 0), fm = Math.max(-F, 0);
       add(Lo, Lo, fp + D); add(Lo, Up, -fm - D); add(Up, Up, fm + D); add(Up, Lo, -fp - D);
@@ -87,12 +89,15 @@
         if (uo > 0) { const c = j * Nr + Nr - 1, F = uo * rf[Nr] * dz; add(c, c, F); outlets.push([c, F, k]); }
       }
     });
+    if (solid) for (let c = 0; c < N; c++) if (solid[c]) add(c, c, 1); // solid cells: c = 0
+    // extra one-way fluxes [from, to, coefficient], e.g. solids sliding down the ring's sloped top
+    if (extra) for (const [a, t, k] of extra) { add(a, a, k); add(t, a, -k); }
     return { ab, src, outlets, N, b };
   }
 
   function volumes(f) {
     const { Nr, Nz, rc, g } = f, V = new Float64Array(Nr * Nz);
-    for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) V[j * Nr + i] = rc[i] * g.dr * g.dz;
+    for (let j = 0; j < Nz; j++) for (let i = 0; i < Nr; i++) V[j * Nr + i] = g.solid && g.solid[j * Nr + i] ? 0 : rc[i] * g.dr * g.dz;
     return V;
   }
 
@@ -144,6 +149,7 @@
       speed[c] = s;
       if (s > sMax) sMax = s;
       if (Math.abs(v[c]) > vMax) vMax = Math.abs(v[c]);
+      if (g.solid && g.solid[c]) continue;
       sAvg += s * rc[i]; vAvg += Math.abs(v[c]) * rc[i]; nutAvg += f.nut[c] * rc[i]; vol += rc[i];
     }
     out.speed = speed; out.uc = ucArr; out.wc = wcArr;
@@ -154,6 +160,13 @@
     // Grenville blend-time correlation (turbulent, baffled)
     out.blend95 = (5.2 * Math.pow(g.T, 1.5) * Math.pow(g.H, 0.5)) / (Math.pow(Math.max(out.Np, 1e-6), 1 / 3) * g.N * g.D * g.D);
     out.blendValid = g.Re > 6400 && g.nBaf > 0 && !g.dt;
+    // upward velocity along the wall, over the ring's radial span, just below and just above it
+    if (g.ring) {
+      const rg = g.ring, band = Math.max(2, Math.round((0.15 * g.H) / dz));
+      const maxUp = (j0, j1) => { let m = 0; for (let j = Math.max(0, j0); j < Math.min(Nz, j1); j++) for (let i = rg.iIn; i < Nr; i++) if (!g.solid[j * Nr + i]) m = Math.max(m, wcArr[j * Nr + i]); return m; };
+      out.ringUpBelow = maxUp(rg.jLo - band, rg.jLo);
+      out.ringUpAbove = maxUp(rg.jTop, rg.jTop + band);
+    }
     // net axial flow through the draft tube at mid-height (negative = downward)
     if (g.dt) {
       const jm = Math.round(0.5 * (g.dt.jw0 + g.dt.jw1));
@@ -327,7 +340,17 @@
         hSlip[up] = st.vt * Math.pow(Math.max(0, 1 - cv[up]), st.nRZ); // hindered settling velocity
         slip[up] = hSlip[up] * room(cv[up - Nr]);
       }
-      const op = buildOperator(f, Dc, slip), b = op.b, wd = 2 * b + 1;
+      // solids landing on a ring top steeper than the angle of repose slide inward, cell by cell, off its edge
+      let slides = null;
+      if (g.ring && g.ring.slides) {
+        slides = [];
+        for (const { i, jHi } of g.ring.cols) {
+          if (jHi >= Nz) continue;
+          const from = jHi * Nr + i, to = from - 1;
+          slides.push([from, to, hSlip[from] * room(cv[to]) * rc[i] * g.dr]);
+        }
+      }
+      const op = buildOperator(f, Dc, slip, slides), b = op.b, wd = 2 * b + 1;
       fin = 0;
       for (let c = 0; c < N; c++) {
         fin += op.src[c] * cRef;
@@ -338,7 +361,7 @@
       // cannot overfill a cell: the settling flux falls by G per unit rise in c_below (keeps an M-matrix)
       for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
         const up = j * Nr + i, lo = up - Nr, x = (C_MAX - cv[lo]) / RAMP;
-        if (x <= 0 || x >= 1) continue;
+        if (x <= 0 || x >= 1 || (g.solid && (g.solid[up] || g.solid[lo]))) continue;
         const G = (hSlip[up] / RAMP) * rc[i] * g.dr * cv[up];
         if (G <= 0) continue;
         op.ab[lo * wd + b] += G; rhs[lo] += G * cv[lo];
@@ -377,7 +400,7 @@
     }
 
     // ---- summary
-    let mean = 0, var_ = 0, cMaxV = 0, bottomMax = 0, lowMass = 0, bedVol = 0;
+    let mean = 0, var_ = 0, cMaxV = 0, bottomMax = 0, lowMass = 0, bedVol = 0, ringDep = 0;
     for (let c = 0; c < N; c++) mean += cv[c] * V[c];
     mean /= vol;
     const prof = new Float64Array(Nz), BED = 0.85 * C_MAX;
@@ -385,14 +408,15 @@
       let s = 0, a = 0;
       for (let i = 0; i < Nr; i++) {
         const c = j * Nr + i;
+        if (g.solid && g.solid[c]) continue;
         s += cv[c] * rc[i]; a += rc[i];
         var_ += (cv[c] - mean) * (cv[c] - mean) * V[c];
         if (cv[c] > cMaxV) cMaxV = cv[c];
         if (j === 0 && cv[c] > bottomMax) bottomMax = cv[c];
         if ((j + 0.5) / Nz <= 0.1) lowMass += cv[c] * V[c];
-        if (cv[c] >= BED) bedVol += V[c];
+        if (cv[c] >= BED) { if (g.ring && i >= g.ring.iIn && j >= g.ring.jLo) ringDep += V[c]; else bedVol += V[c]; }
       }
-      prof[j] = s / a / cRef;
+      prof[j] = a > 0 ? s / a / cRef : 0;
     }
     // settled bed: packed cells connected to the floor, column by column
     const bedH = new Float64Array(Nr);
@@ -412,7 +436,24 @@
       cloud = j === Nz - 1 ? 1 : (j + 0.5 + (prof[j] - 0.5) / Math.max(prof[j] - prof[j + 1], 1e-12)) / Nz;
       break;
     }
+    // deflector ring: solids resting on its top; the zone above it; inside the draft tube or stilling well
+    const zoneMean = (test) => { let m = 0, v = 0; for (let c = 0; c < N; c++) if (V[c] > 0 && test(c % Nr, Math.floor(c / Nr))) { m += cv[c] * V[c]; v += V[c]; } return v > 0 ? m / v / cRef : NaN; };
+    let ring = null, tube = null;
+    if (g.ring) {
+      let top = 0;
+      for (const { i, jHi } of g.ring.cols) if (jHi < Nz) top = Math.max(top, cv[jHi * Nr + i]);
+      // near-wall zone over the ring's span, 0.15 H tall, just above its top: where a stilling-well mouth near the wall would sit
+      const band = Math.max(2, Math.round((0.15 * g.H) / g.dz)), rg = g.ring;
+      ring = Object.assign(ringTop(f, st, top / cRef), {
+        topPeak: top / cRef, packedOnTop: ringDep > 0,
+        wallAbove: zoneMean((i, j) => i >= rg.iIn && j >= rg.jTop && j < rg.jTop + band),
+        wallBelow: zoneMean((i, j) => i >= rg.iIn && j < rg.jLo && j >= rg.jLo - band),
+      });
+      if (ring.packedOnTop) ring.deposit = true;
+    }
+    if (g.dt) tube = { mean: zoneMean((i, j) => i < g.dt.iw && j >= g.dt.jw0 && j < g.dt.jw1) };
     return {
+      ring, tube,
       cv, cRef, refIsFeed: cont, cPack: C_MAX, profile: prof, cloudHeight: Math.min(1, cloud),
       mean, accumulation: mean / cRef, inventoryKg: mean * g.V * st.rhoS,
       solidsResTime: cont ? (mean * g.V) / (g.Q * cRef) : null,
@@ -423,6 +464,33 @@
       outlets: g.outlets.map((o, k) => ({ name: o.name, label: o.label, kind: o.kind, frac: o.frac, ratio: fk[k] / (o.frac * fin), share: fk[k] / fin })),
       iters: it, rejects, converged, residual: res, packed: cMaxV > 0.9 * C_MAX,
     };
+  }
+
+  /**
+   * Whether solids stay on the deflector ring's top. They slide off a top steeper than the angle of
+   * repose. On a shallower top a deposit forms unless the flow over it can lift particles (Shields
+   * criterion, Soulsby-Whitehouse threshold); a deposit grows into a wedge at the angle of repose.
+   */
+  function ringTop(f, st, topPeak) {
+    const g = f.g, rg = g.ring, Nr = g.Nr, NU = Nr + 1, nu = g.nu, s = st.rhoS / g.rho;
+    const Dstar = st.d * Math.pow(((s - 1) * GRAV) / (nu * nu), 1 / 3);
+    const shields = 0.3 / (1 + 1.2 * Dstar) + 0.055 * (1 - Math.exp(-0.02 * Dstar));
+    const uStarCrit = Math.sqrt(Math.max(0, shields * (s - 1) * GRAV * st.d));
+    // friction velocity over the top, from the speed (including swirl) in the cell resting on it
+    let uStarMin = Infinity;
+    for (const { i, jHi } of rg.cols) {
+      if (jHi >= g.Nz) continue;
+      const c = jHi * Nr + i, uc = 0.5 * (f.u[jHi * NU + i] + f.u[jHi * NU + i + 1]), wc = 0.5 * (f.w[c] + f.w[c + Nr]);
+      const U = Math.hypot(uc, wc, f.v[c]), y = 0.5 * g.dz;
+      const uStar = Math.max(Math.sqrt((nu * U) / y), U * Math.sqrt(0.0225 * Math.pow(Math.max((U * y) / nu, 1e-9), -0.25)));
+      uStarMin = Math.min(uStarMin, uStar);
+    }
+    const reached = topPeak > 1e-3, scoured = uStarMin >= uStarCrit;
+    const deposit = !rg.slides && reached && !scoured;
+    // wedge between the ring top (angle a) and a repose-angle surface through the inner edge, round the tank
+    const w = rg.w, area = 0.5 * w * w * Math.max(0, Math.tan((rg.repose * Math.PI) / 180) - rg.tanA);
+    const depositKg = deposit ? area * 2 * Math.PI * (g.R - w / 3) * C_MAX * st.rhoS : 0;
+    return { uStarMin, uStarCrit, scoured, reached, deposit, depositKg };
   }
 
   function suspensionState(st, sol, hy) {

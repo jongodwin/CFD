@@ -26,6 +26,7 @@ node test/smoke.js '{"outletCount": 2, "out1H": 0.1, "out2H": 1, "out1Frac": 30}
 node test/smoke.js '{"draftTube": 1, "dtD": 0.5, "dtBot": 0.1, "dtTop": 0.8}'       # draft tube
 node test/smoke.js '{"draftTube": 1, "dtD": 0.5, "dtBot": 0.1, "dtTop": 1.0}'       # stilling well
 node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                              # half-height baffles
+node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'      # deflector ring
 ```
 
 ## Inputs
@@ -35,6 +36,7 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 | Tank | diameter, liquid height |
 | Baffles | count (0 = unbaffled), width, wall gap, bottom and top height (part-height baffles) |
 | Draft tube | none, or a draft tube with diameter, bottom height and top height; a top at the liquid level makes it a stilling well open only at the bottom |
+| Deflector ring | none, or a bevelled ring on the tank wall with underside height, width from the wall and top slope; the solids' angle of repose decides whether solids slide off its top |
 | Agitator | single or dual impellers on one shaft, shaft speed |
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
@@ -62,6 +64,7 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 | Flow (`js/solver.js`) | Incompressible Navier–Stokes with swirl on a 2-D axisymmetric (r, z) staggered grid. Van Leer advection, projection method, direct pressure solve (fast cosine transform in z, tridiagonal in r), mixing-length eddy viscosity, power-law wall function. Run to steady state, then time-averaged. |
 | Impeller | Blade-element normal-force source in the swept volume. Radial or axial pumping follows from blade angle and rotation. Dual impellers are two independent sources on the same shaft. |
 | Baffles | Drag on swirl in the annulus and height span the baffles occupy. |
+| Deflector ring | Solid cells in a staircase following the ring's profile. Zero flow through every fluid–solid face is enforced in the same capacitance-matrix correction as the draft tube. Transport does not enter the ring; settling onto a top steeper than the angle of repose is redirected inward, cell by cell, off its edge. On a shallower top a deposit is predicted unless the near-surface flow exceeds the Shields threshold; it grows to a wedge at the angle of repose. |
 | Draft tube | Thin impermeable cylinder. Zero flow through the wall is enforced exactly with a capacitance-matrix correction to the direct pressure solve; both faces have wall-function friction, and the RTD and solids transport do not cross it. |
 | RTD and mean age (`js/analysis.js`) | Tracer step transported on the frozen mean flow (upwind finite volume, L-stable SDIRK2, banded direct solver). Mean age from a steady solve. |
 | Solids | Not tracked as particles. Schiller–Naumann terminal velocity, Richardson–Zaki hindered settling, and a drift-flux balance (settling against turbulent dispersion and liquid transport). With through-flow the feed concentration is fixed and the steady state is found by implicit pseudo-time stepping until the inventory stops changing, so the discharge carries exactly the feed solids; settling shuts off as cells approach packing, which builds a bed. Zwietering correlation for the just-suspended speed. |
@@ -75,6 +78,10 @@ node test/smoke.js '{"baffleBot": 0, "baffleTop": 0.5}'                         
 - Flat bottom, flat free surface, Newtonian liquid, no gas.
 - Power and pumping numbers come from the solved field and typically land within about 30% of
   published values (for example Rushton Np ≈ 4.3 against 5; pitched blade Np ≈ 1.1 against 1.3).
+- Deflector ring: its height, width and slope are rounded to the grid, and its inner edge is one cell thick.
+  In an axisymmetric model a stilling well must be centred on the shaft, where the flow the ring turns
+  inward arrives; a real well near the wall would sit in the near-wall zone above the ring, whose upflow
+  and solids the app reports.
 - Draft tube: its diameter and ends are rounded to the grid. It must leave a gap above the tank floor, and
   impellers within its height must fit inside it. A top at the liquid level (or within one grid cell of it)
   makes it a stilling well; the feed must then land clearly inside or outside it. Blend-time and just-suspended correlations are for
