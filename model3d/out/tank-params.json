@@ -1,0 +1,121 @@
+{
+ "units": "mm",
+ "R": 4570.781497340832,
+ "H": 13712.344492022497,
+ "top": 14312.344492022497,
+ "t_shell": 12.0,
+ "outlets": [
+  {
+   "name": "Outlet 1",
+   "kind": "side",
+   "share": 0.35,
+   "nozzle_mm": 337,
+   "centre_mm": 1207,
+   "angle_deg": 45.0
+  },
+  {
+   "name": "Outlet 2",
+   "kind": "overflow",
+   "share": 0.65,
+   "nozzle_mm": 460,
+   "centre_mm": 13942,
+   "angle_deg": 225.0
+  }
+ ],
+ "feed_radius": 1371.2344492022496,
+ "feed_pipe_mm": 494,
+ "baffles": {
+  "count": 4,
+  "width": 1645.4813390426993,
+  "gap": 137.12344492022496,
+  "bottom": 500.0,
+  "top": 7541.789470612374
+ },
+ "ring": {
+  "inner": 3290.962678085399,
+  "underside": 7541.789470612374,
+  "width": 1279.818819255433,
+  "slope": 40.0
+ },
+ "well": {
+  "diameter": 7313.250395745332,
+  "bottom": 9291.789470612375,
+  "top": 13712.344492022497
+ },
+ "impellers": [
+  {
+   "name": "Impeller",
+   "type": "hydrofoil",
+   "D": 3000.0,
+   "C": 1810.0294729469697,
+   "blades": 3,
+   "width": 0.15,
+   "angle": 25.0,
+   "pumping": "down"
+  }
+ ],
+ "assumptions": {
+  "shell and bottom plate thickness (mm)": 12.0,
+  "freeboard above the liquid level (mm)": 600.0,
+  "outlet nozzle size": "sized for about 1.5 m/s at each outlet's share of the flow",
+  "outlet nozzle angles (deg)": [
+   45.0,
+   225.0
+  ],
+  "baffle thickness (mm)": 12.0,
+  "baffle angles (deg)": [
+   0.0,
+   90.0,
+   180.0,
+   270.0
+  ],
+  "deflector ring inner-edge thickness (mm)": 25.0,
+  "draft tube wall thickness (mm)": 10.0,
+  "shaft diameter (mm)": 150.0,
+  "rotation": "counter-clockwise seen from above",
+  "blade form": "flat pitched plates (real hydrofoils are cambered and twisted)",
+  "blade thickness (mm)": 20.0,
+  "drive and bridge": "indicative only: a 500 mm beam across the top and a gearbox block",
+  "feed pipe size": "sized for about 2 m/s; ends 300 mm above the liquid surface"
+ },
+ "run": "1",
+ "row": 1,
+ "inputs": {
+  "tankD": 9.141562994681664,
+  "tankH": 13.712344492022497,
+  "baffleN": 4.0,
+  "baffleW": 18.0,
+  "baffleGap": 1.5,
+  "baffleBot": 0.5,
+  "baffleTop": 7.5417894706123745,
+  "draftTube": 1,
+  "dtD": 7.313250395745332,
+  "dtBot": 9.291789470612375,
+  "dtTop": 13.712344492022497,
+  "ringOn": 1,
+  "ringH": 7.5417894706123745,
+  "ringW": 1.279818819255433,
+  "ringAngle": 40.0,
+  "impType": "hydrofoil",
+  "impD": 3.0,
+  "impC": 1.8100294729469697,
+  "impBlades": 3.0,
+  "impWD": 0.15,
+  "impAngle": 25.0,
+  "impDir": "down",
+  "impCount": 1.0,
+  "imp2Type": "pbt",
+  "imp2D": 0.4,
+  "imp2C": 0.65,
+  "imp2Blades": 4,
+  "imp2WD": 0.2,
+  "imp2Angle": 45,
+  "imp2Dir": "down",
+  "flow": 1380.0,
+  "inletPos": 0.3,
+  "outletCount": 2.0,
+  "out1H": 1.2066863152979799,
+  "out2H": 13.712344492022497,
+  "out1Frac": 35.0
+ }
+}

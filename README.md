@@ -38,6 +38,22 @@ blank input cells take the base case. To run it:
 
 Saving rewrites the workbook, so cell formatting in the Runs sheet is not kept.
 
+### 3D CAD model of a run
+
+`model3d/build_tank.py` builds a solid model of the tank for one row of a batch spreadsheet: shell,
+baffles, deflector ring, draft tube or stilling well, impellers, shaft, drive, feed pipe and outlet
+nozzles, each a named solid.
+
+```
+pip install -r model3d/requirements.txt
+python model3d/build_tank.py runs.xlsx --row 1 --out model3d/out
+```
+
+It writes `tank.step` (millimetres, for CAD), `tank.stl`, `tank.glb` and `tank-params.json`, which
+lists the dimensions used and every detail it had to assume (plate thicknesses, shaft, nozzle and
+feed-pipe sizes, freeboard, part orientations). `model3d/out/viewer.html` shows the model in 3D with a
+cutaway; serve the folder over HTTP to use it locally (`python -m http.server` in `model3d/out`).
+
 ### Speed as a ratio to the just-suspended speed
 
 *Speed setting* → *Ratio to just-suspended speed (N/Njs)* sets the shaft speed to the given multiple

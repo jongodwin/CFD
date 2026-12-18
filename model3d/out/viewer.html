@@ -1,0 +1,332 @@
+<title>Stirred Tank Model</title>
+<meta name="claude:search" content="Interactive 3D model of a stirred tank built from a CFD batch spreadsheet run. Rotate and zoom the tank, cut it open, show the liquid, and switch parts such as baffles, deflector ring, stilling well and hydrofoil impeller on and off. Lists the dimensions and assumed details and saves the CAD model as STEP, STL or GLB.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap">
+<style>
+/* Layout: the model fills the first screen; controls under it; dimensions and files in two columns below. */
+:root {
+  --bg: #f3f5f8; --surface: #ffffff; --ink: #121a23; --ink-2: #47525f; --ink-3: #6f7a88; --line: #d8dee6;
+  --accent: #1f6fd0; --accent-ink: #ffffff; --scene: #e7ecf2; --scene-floor: #cfd8e3; --water: #3b8fe0;
+  --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Space Grotesk", "IBM Plex Sans", system-ui, sans-serif;
+  --font-num: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  color-scheme: dark; --bg: #0e1319; --surface: #161d26; --ink: #e8edf3; --ink-2: #b4becb; --ink-3: #8491a0; --line: #2a3542;
+  --accent: #4a94ea; --accent-ink: #07111d; --scene: #121a23; --scene-floor: #1e2834; --water: #4aa3f0;
+} }
+:root[data-theme="dark"] {
+  color-scheme: dark; --bg: #0e1319; --surface: #161d26; --ink: #e8edf3; --ink-2: #b4becb; --ink-3: #8491a0; --line: #2a3542;
+  --accent: #4a94ea; --accent-ink: #07111d; --scene: #121a23; --scene-floor: #1e2834; --water: #4aa3f0;
+}
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.55 var(--font-ui); overflow-x: clip; }
+.band { padding-block: 20px; padding-left: max(4vw, 16px, env(safe-area-inset-left, 0px)); padding-right: max(4vw, 16px, env(safe-area-inset-right, 0px)); max-width: 1320px; margin: 0 auto; }
+h1 { font: 600 clamp(26px, 3.4vw, 38px)/1.08 var(--font-display); margin: 0 0 6px; text-wrap: balance; }
+h2 { font: 600 18px/1.3 var(--font-display); margin: 0 0 10px; }
+.sub { margin: 0; color: var(--ink-2); max-width: 75ch; }
+.figs { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 12px; font-size: 13px; color: var(--ink-2); }
+.figs b { display: block; font: 500 19px/1.2 var(--font-num); color: var(--ink); }
+#stage { position: relative; height: min(74vh, 780px); min-height: 380px; background: var(--scene); border-block: 1px solid var(--line); overflow: hidden; touch-action: none; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+#loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-2); font-size: 14px; }
+.lbl { font: 500 12px/1.2 var(--font-ui); color: var(--ink); background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--line); border-radius: 4px; padding: 3px 7px; white-space: nowrap; pointer-events: none; }
+.lbl small { display: block; font: 11px var(--font-num); color: var(--ink-2); }
+@media (max-width: 600px) { .lbl small { display: none; } .lbl { font-size: 11px; padding: 2px 5px; } }
+.hint { position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); bottom: 10px; font-size: 12px; color: var(--ink-3); pointer-events: none; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.grp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.grp > span { font-size: 12px; color: var(--ink-3); margin-right: 2px; }
+button { font: 500 13px var(--font-ui); min-height: 36px; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: 0.5; cursor: default; }
+.parts { display: flex; flex-wrap: wrap; gap: 6px; }
+.parts label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 5px 10px 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); cursor: pointer; min-height: 34px; }
+.parts input { width: 16px; height: 16px; accent-color: var(--accent); }
+.parts i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+@media (max-width: 860px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+tr:last-child td { border-bottom: 0; }
+th { font-size: 12px; color: var(--ink-3); font-weight: 600; }
+td.n { text-align: right; font-family: var(--font-num); white-space: nowrap; }
+tr.sec td { font-weight: 600; background: color-mix(in srgb, var(--line) 35%, transparent); }
+ul.as { margin: 0; padding-left: 18px; color: var(--ink-2); display: flex; flex-direction: column; gap: 5px; font-size: 14px; }
+#fileMsg { font-size: 13px; color: var(--ink-2); min-height: 1.4em; margin: 8px 0 0; }
+.stackv { display: flex; flex-direction: column; gap: 22px; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<header class="band">
+  <h1 id="ttl">Stirred tank model</h1>
+  <p class="sub" id="sub">Loading the model…</p>
+  <div class="figs" id="figs"></div>
+</header>
+
+<div id="stage" aria-label="3D model of the tank. Drag to rotate, scroll or pinch to zoom, right-drag to pan.">
+  <div id="loading">Loading the 3D model…</div>
+  <div class="hint">Drag to rotate · scroll to zoom · right-drag to pan</div>
+</div>
+
+<div class="band stackv">
+  <div class="bar">
+    <div class="grp"><span>View</span>
+      <button type="button" id="v3">3/4</button><button type="button" id="vSide">Side</button><button type="button" id="vTop">Top</button><button type="button" id="vBottom">Below</button>
+    </div>
+    <div class="grp"><span>Show</span>
+      <button type="button" id="tCut" aria-pressed="true">Cutaway</button>
+      <button type="button" id="tLiquid" aria-pressed="true">Liquid</button>
+      <button type="button" id="tLabels" aria-pressed="true">Labels</button>
+      <button type="button" id="tSpin" aria-pressed="false">Turn impeller</button>
+    </div>
+  </div>
+  <div class="parts" id="parts"></div>
+
+  <div class="cols">
+    <section>
+      <h2>Dimensions from the spreadsheet</h2>
+      <div class="scroll"><table id="dims"></table></div>
+    </section>
+    <section class="stackv">
+      <div>
+        <h2>Details assumed for the model</h2>
+        <ul class="as" id="assume"></ul>
+      </div>
+      <div>
+        <h2>CAD files</h2>
+        <div class="grp">
+          <button type="button" id="dStep">Save STEP</button>
+          <button type="button" id="dStl">Save STL</button>
+          <button type="button" id="dGlb">Save GLB</button>
+        </div>
+        <p id="fileMsg">STEP holds each part as a named solid, in millimetres, for SolidWorks, Inventor, Fusion and similar.</p>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/renderers/CSS2DRenderer.js"></script>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const f2 = (x, n) => (Math.round(x * 10 ** (n ?? 2)) / 10 ** (n ?? 2)).toLocaleString('en-US');
+  const m = (mm) => f2(mm / 1000) + ' m';
+  const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // part groups for the toggles; colours are the model's own
+  const GROUPS = [
+    ['Tank shell', /^Tank shell/], ['Baffles', /^Baffle/], ['Deflector ring', /^Deflector ring/], ['Stilling well', /^(Stilling well|Draft tube)/],
+    ['Impeller and shaft', /^(Impeller|Upper impeller|Shaft)/], ['Feed pipe', /^Feed pipe/], ['Outlet nozzles', /^Outlet/], ['Drive', /^(Drive bridge|Gearbox)/],
+  ];
+  // the shell-like parts are cut open; the centre parts stay whole
+  const CUT = /^(Tank shell|Baffle|Deflector ring|Stilling well|Draft tube|Drive bridge)/;
+
+  if (!window.THREE || !THREE.GLTFLoader) { $('loading').textContent = 'The 3D library did not load. Check the internet connection and reload the page.'; throw new Error('three.js missing'); }
+
+  const stage = $('stage');
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.localClippingEnabled = true;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  stage.prepend(renderer.domElement);
+  const labels = new THREE.CSS2DRenderer();
+  labels.domElement.style.cssText = 'position:absolute;inset:0;pointer-events:none';
+  stage.appendChild(labels.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 500);
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8090a0, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.9); sun.position.set(12, 30, 18); scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.35); fill.position.set(-20, 10, -10); scene.add(fill);
+
+  // cut plane through the axis, a little off the baffle planes; keeps the far half
+  const cutPlane = new THREE.Plane(new THREE.Vector3(Math.sin(0.35), 0, -Math.cos(0.35)), 0);
+  const clipMats = [];
+  let P = null, model = null, liquid = null, floor = null, impellers = [], cutOn = true, spin = false;
+  const parts = new Map(); // group name -> meshes
+
+  function themeColors() {
+    scene.background = new THREE.Color(css('--scene'));
+    if (floor) floor.material.color.set(css('--scene-floor'));
+    if (liquid) liquid.material.color.set(css('--water'));
+  }
+
+  function resize() {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    renderer.setSize(w, h, false); labels.setSize(w, h);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+  new ResizeObserver(resize).observe(stage);
+
+  // CAD millimetres (z up) -> scene metres (y up)
+  const V = (x, y, z) => new THREE.Vector3(x / 1000, z / 1000, -y / 1000);
+
+  function view(kind) {
+    // fit the whole tank, drive included, in the narrower of the two view directions
+    const R = P.R / 1000, top = P.top / 1000 + 2.2, mid = top * 0.5;
+    const fov = (camera.fov * Math.PI) / 180, fitH = (top * 0.62) / Math.tan(fov / 2), fitW = (R * 1.45) / (Math.tan(fov / 2) * camera.aspect);
+    const d = Math.max(fitH, fitW, 4 * R);
+    controls.target.set(0, mid, 0);
+    const pos = { '3/4': [d * 0.55, mid + d * 0.3, d * 0.78], side: [0.001, mid, d], top: [0, mid + d * 1.05, 0.001], bottom: [d * 0.45, -d * 0.5, d * 0.7] }[kind];
+    camera.position.set(...pos);
+    camera.near = d / 200; camera.far = d * 10; camera.updateProjectionMatrix();
+    controls.update();
+  }
+
+  function label(text, small, pos) {
+    const el = document.createElement('div');
+    el.className = 'lbl';
+    el.innerHTML = esc(text) + (small ? `<small>${esc(small)}</small>` : '');
+    const o = new THREE.CSS2DObject(el);
+    o.position.copy(pos);
+    return o;
+  }
+
+  function buildLabels(P) {
+    const g = new THREE.Group(), R = P.R;
+    const toward = (r, ang, z) => V(r * Math.cos(ang), r * Math.sin(ang), z);
+    const back = Math.PI / 2; // the half kept by the cutaway
+    g.add(label('Liquid level', m(P.H), V(-R * 0.75, R * 0.3, P.H)));
+    for (const im of P.impellers) g.add(label(im.name, `${im.type}, ${m(im.D)} dia., ${im.blades} blades at ${im.angle}°`, V(-(im.D / 2 + 900), 0, im.C + 600)));
+    if (P.baffles.count) g.add(label(`${P.baffles.count} baffles`, `${m(P.baffles.width)} wide, ${m(P.baffles.bottom)} to ${m(P.baffles.top)}`, toward(R - P.baffles.gap - P.baffles.width / 2, back, (P.baffles.bottom + P.baffles.top) / 2)));
+    if (P.ring) g.add(label('Deflector ring', `underside ${m(P.ring.underside)}, ${P.ring.slope}° top`, toward(R - P.ring.width / 2, back + 0.55, P.ring.underside + 400)));
+    if (P.well) g.add(label(P.well.top >= P.H - 1 ? 'Stilling well' : 'Draft tube', `${m(P.well.diameter)} dia., from ${m(P.well.bottom)}`, toward(P.well.diameter / 2, back - 0.45, P.well.bottom + 250)));
+    g.add(label('Feed', `at ${f2(P.feed_radius / R, 2)} R`, V(0, -P.feed_radius, P.top + 1500)));
+    for (const o of P.outlets) {
+      const a = (o.angle_deg * Math.PI) / 180;
+      g.add(label(o.name, `${o.kind}, ${Math.round(o.share * 100)}% of flow, ${m(o.centre_mm)}`, toward(R + 1200, a, o.centre_mm - 500)));
+    }
+    return g;
+  }
+  let labelGroup = null;
+
+  function setPressed(id, on) { $(id).setAttribute('aria-pressed', on ? 'true' : 'false'); }
+  function applyCut() { for (const mt of clipMats) { mt.clippingPlanes = cutOn ? [cutPlane] : []; mt.needsUpdate = true; } }
+
+  async function load() {
+    try {
+      const res = await fetch('tank-params.json');
+      if (!res.ok) throw new Error('tank-params.json: HTTP ' + res.status);
+      P = await res.json();
+    } catch (e) { $('loading').textContent = 'The model description could not be loaded (' + e.message + ').'; return; }
+    fillText(P);
+    new THREE.GLTFLoader().load('tank.glb', (gltf) => {
+      model = gltf.scene;
+      model.scale.setScalar(0.001);
+      model.traverse((o) => {
+        if (!o.isMesh) return;
+        const old = o.material, c = old.color ? old.color.clone() : new THREE.Color(0x999999);
+        const mt = new THREE.MeshStandardMaterial({ color: c, metalness: 0.35, roughness: 0.55, side: THREE.DoubleSide });
+        o.material = mt;
+        // the loader turns spaces in names into underscores
+        const name = (o.name || (o.parent && o.parent.name) || '').replace(/_/g, ' ');
+        if (CUT.test(name)) clipMats.push(mt);
+        if (/^(Impeller|Upper impeller)$/.test(name)) impellers.push(o);
+        const grp = GROUPS.find(([, re]) => re.test(name));
+        if (grp) { if (!parts.has(grp[0])) parts.set(grp[0], { meshes: [], color: c }); parts.get(grp[0]).meshes.push(o); }
+      });
+      scene.add(model);
+      // liquid and a floor disc
+      const R = P.R / 1000, H = P.H / 1000;
+      const lm = new THREE.MeshStandardMaterial({ color: css('--water'), transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide, roughness: 0.2 });
+      liquid = new THREE.Mesh(new THREE.CylinderGeometry(R - 0.005, R - 0.005, H, 96, 1, false), lm);
+      liquid.position.y = H / 2; liquid.renderOrder = 2;
+      clipMats.push(lm);
+      scene.add(liquid);
+      labelGroup = buildLabels(P); scene.add(labelGroup);
+      applyCut(); themeColors(); buildPartToggles();
+      $('loading').hidden = true;
+      resize(); view('3/4');
+    }, undefined, (err) => { $('loading').textContent = 'The 3D model could not be loaded: ' + (err && err.message ? err.message : 'tank.glb missing'); });
+  }
+
+  function buildPartToggles() {
+    const host = $('parts');
+    host.innerHTML = '';
+    for (const [name] of GROUPS) {
+      const p = parts.get(name);
+      if (!p) continue;
+      const id = 'p_' + name.replace(/\W+/g, '');
+      const lab = document.createElement('label');
+      lab.innerHTML = `<input type="checkbox" id="${id}" checked><i style="background:#${p.color.getHexString()}"></i>${esc(name)}`;
+      lab.querySelector('input').addEventListener('change', (ev) => { for (const mesh of p.meshes) mesh.visible = ev.target.checked; });
+      host.appendChild(lab);
+    }
+  }
+
+  function fillText(P) {
+    const inp = P.inputs, R = P.R;
+    $('ttl').textContent = `${f2(inp.tankD)} m × ${f2(inp.tankH)} m stirred tank`;
+    $('sub').textContent = `Run ${P.row}${P.run && String(P.run) !== String(P.row) ? ' (' + P.run + ')' : ''} of the variability spreadsheet, built as a CAD solid from its dimensions. The front is cut away to show the inside.`;
+    const figs = [['Tank', `${f2(inp.tankD)} × ${f2(inp.tankH)} m`], ['Impeller', `${f2(inp.impD)} m ${inp.impType}`], ['Flow', `${f2(inp.flow, 0)} m³/h`]];
+    if (P.well) figs.push([P.well.top >= P.H - 1 ? 'Stilling well' : 'Draft tube', `${f2(inp.dtD)} m dia.`]);
+    $('figs').innerHTML = figs.map(([k, v]) => `<div>${esc(k)}<b>${esc(v)}</b></div>`).join('');
+    const rows = [['Tank'], ['Diameter', m(R * 2)], ['Liquid height', m(P.H)], ['Shell height (with freeboard)', m(P.top)],
+      ['Baffles'], ['Count', P.baffles.count], ['Width', m(P.baffles.width) + ` (${f2(inp.baffleW, 1)}% of T)`], ['Gap to wall', m(P.baffles.gap)], ['Height span', `${m(P.baffles.bottom)} to ${m(P.baffles.top)}`]];
+    if (P.ring) rows.push(['Deflector ring'], ['Underside height', m(P.ring.underside)], ['Width from wall', m(P.ring.width)], ['Inner edge radius', m(P.ring.inner)], ['Top slope', P.ring.slope + '°']);
+    if (P.well) rows.push([P.well.top >= P.H - 1 ? 'Stilling well' : 'Draft tube'], ['Diameter', m(P.well.diameter)], ['Bottom height', m(P.well.bottom)], ['Top', P.well.top >= P.H - 1 ? 'through the liquid surface' : m(P.well.top)]);
+    for (const im of P.impellers) rows.push([im.name], ['Type', im.type], ['Diameter', m(im.D)], ['Clearance (blade centre)', m(im.C)], ['Blades', `${im.blades} at ${im.angle}°, ${f2(im.width * im.D / 1000)} m wide (${im.width} D)`], ['Pumping', im.pumping]);
+    rows.push(['Feed and outlets'], ['Feed', `${f2(inp.flow, 0)} m³/h at ${f2(inp.inletPos)} R (${m(P.feed_radius)} from the axis)`]);
+    for (const o of P.outlets) rows.push([o.name, `${o.kind}, ${Math.round(o.share * 100)}% of flow, centre ${m(o.centre_mm)}, ${o.nozzle_mm} mm nozzle`]);
+    $('dims').innerHTML = '<tbody>' + rows.map((r) => (r.length === 1 ? `<tr class="sec"><td colspan="2">${esc(r[0])}</td></tr>` : `<tr><td>${esc(r[0])}</td><td class="n">${esc(r[1])}</td></tr>`)).join('') + '</tbody>';
+    $('assume').innerHTML = Object.entries(P.assumptions).map(([k, v]) => `<li>${esc(k.charAt(0).toUpperCase() + k.slice(1))}: ${esc(Array.isArray(v) ? v.join(', ') : v)}</li>`).join('');
+  }
+
+  // controls
+  $('v3').onclick = () => view('3/4'); $('vSide').onclick = () => view('side'); $('vTop').onclick = () => view('top'); $('vBottom').onclick = () => view('bottom');
+  $('tCut').onclick = () => { cutOn = !cutOn; setPressed('tCut', cutOn); applyCut(); };
+  $('tLiquid').onclick = () => { if (!liquid) return; liquid.visible = !liquid.visible; setPressed('tLiquid', liquid.visible); };
+  $('tLabels').onclick = () => { if (!labelGroup) return; labelGroup.visible = !labelGroup.visible; labels.domElement.hidden = !labelGroup.visible; setPressed('tLabels', labelGroup.visible); };
+  $('tSpin').onclick = () => { spin = !spin; setPressed('tSpin', spin); };
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  if (reduce.matches) $('tSpin').disabled = true;
+
+  // CAD files: the claude.ai downloads capability, or an ordinary download elsewhere
+  async function saveFile(name) {
+    const msg = $('fileMsg');
+    try {
+      const res = await fetch(name);
+      if (!res.ok) throw new Error(name + ' is not available (HTTP ' + res.status + ')');
+      const blob = await res.blob();
+      if (window.claude && window.claude.use) {
+        const dl = await window.claude.use('downloads');
+        if (!dl) { msg.textContent = 'Saving files is not available in this view.'; return; }
+        try { await dl.save({ filename: name, data: blob }); msg.textContent = 'Saved ' + name + '.'; }
+        catch (e) { msg.textContent = e && e.code === 'declined' ? 'Not saved.' : 'Could not save ' + name + (e && e.message ? ': ' + e.message : '.'); }
+        return;
+      }
+      const url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      msg.textContent = 'Saved ' + name + '.';
+    } catch (e) { msg.textContent = e.message; }
+  }
+  $('dStep').onclick = () => saveFile('tank.step');
+  $('dStl').onclick = () => saveFile('tank.stl');
+  $('dGlb').onclick = () => saveFile('tank.glb');
+
+  const mq = matchMedia('(prefers-color-scheme: dark)');
+  mq.addEventListener('change', themeColors);
+  new MutationObserver(themeColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  let last = performance.now();
+  renderer.setAnimationLoop((now) => {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (spin) for (const im of impellers) im.rotation.z += dt * 1.2; // about the CAD z axis (the shaft)
+    controls.update();
+    renderer.render(scene, camera);
+    labels.render(scene, camera);
+  });
+  load();
+}
+</script>
