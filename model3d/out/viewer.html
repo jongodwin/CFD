@@ -101,7 +101,6 @@ ul.as { margin: 0; padding-left: 18px; color: var(--ink-2); display: flex; flex-
         <div class="grp">
           <button type="button" id="dStep">Save STEP</button>
           <button type="button" id="dStl">Save STL</button>
-          <button type="button" id="dGlb">Save GLB</button>
         </div>
         <p id="fileMsg">STEP holds each part as a named solid, in millimetres, for SolidWorks, Inventor, Fusion and similar.</p>
       </div>
@@ -220,7 +219,9 @@ ul.as { margin: 0; padding-left: 18px; color: var(--ink-2); display: flex; flex-
       P = await res.json();
     } catch (e) { $('loading').textContent = 'The model description could not be loaded (' + e.message + ').'; return; }
     fillText(P);
-    new THREE.GLTFLoader().load('tank.glb', (gltf) => {
+    let glb;
+    try { glb = await getBytes('tank.glb'); } catch (e) { $('loading').textContent = 'The 3D model could not be loaded: ' + e.message; return; }
+    new THREE.GLTFLoader().parse(glb, '', (gltf) => {
       model = gltf.scene;
       model.scale.setScalar(0.001);
       model.traverse((o) => {
@@ -247,7 +248,7 @@ ul.as { margin: 0; padding-left: 18px; color: var(--ink-2); display: flex; flex-
       applyCut(); themeColors(); buildPartToggles();
       $('loading').hidden = true;
       resize(); view('3/4');
-    }, undefined, (err) => { $('loading').textContent = 'The 3D model could not be loaded: ' + (err && err.message ? err.message : 'tank.glb missing'); });
+    }, (err) => { $('loading').textContent = 'The 3D model could not be read: ' + (err && err.message ? err.message : 'tank.glb'); });
   }
 
   function buildPartToggles() {
@@ -292,12 +293,20 @@ ul.as { margin: 0; padding-left: 18px; color: var(--ink-2); display: flex; flex-
   if (reduce.matches) $('tSpin').disabled = true;
 
   // CAD files: the claude.ai downloads capability, or an ordinary download elsewhere
+  // a binary file, or its base64 text copy (name-ext.txt) where the host serves only text
+  async function getBytes(name) {
+    const res = await fetch(name).catch(() => null);
+    if (res && res.ok) return res.arrayBuffer();
+    const alt = await fetch(name.replace(/\.(\w+)$/, '-$1.txt'));
+    if (!alt.ok) throw new Error(name + ' is not available (HTTP ' + alt.status + ')');
+    const b64 = (await alt.text()).trim(), bin = atob(b64), out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
   async function saveFile(name) {
     const msg = $('fileMsg');
     try {
-      const res = await fetch(name);
-      if (!res.ok) throw new Error(name + ' is not available (HTTP ' + res.status + ')');
-      const blob = await res.blob();
+      const blob = new Blob([await getBytes(name)]);
       if (window.claude && window.claude.use) {
         const dl = await window.claude.use('downloads');
         if (!dl) { msg.textContent = 'Saving files is not available in this view.'; return; }
@@ -313,7 +322,6 @@ ul.as { margin: 0; padding-left: 18px; color: var(--ink-2); display: flex; flex-
   }
   $('dStep').onclick = () => saveFile('tank.step');
   $('dStl').onclick = () => saveFile('tank.stl');
-  $('dGlb').onclick = () => saveFile('tank.glb');
 
   const mq = matchMedia('(prefers-color-scheme: dark)');
   mq.addEventListener('change', themeColors);
