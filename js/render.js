@@ -92,6 +92,15 @@
         ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
     }
+    // cone bottom: clear the staircase cells outside the cone so the true wall line shows
+    if (g.cone) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath(); ctx.moveTo(X(sgn * g.R), Y(g.cone.hc)); ctx.lineTo(X(sgn * (g.R + 1e-9)), Y(0) + 1); ctx.lineTo(X(sgn * g.cone.rOut), Y(0) + 1); ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+    }
     // deflector ring: flat underside, top sloping down toward the centre, one cell thick at the inner edge
     if (g.ring) {
       const rg = g.ring, zEdge = rg.zb + rg.edge, zWall = Math.min(g.H, zEdge + (g.R - rg.rIn) * rg.tanA);
@@ -104,19 +113,18 @@
       }
       ctx.lineWidth = 1;
     }
-    // draft tube walls
-    if (g.dt) {
+    // draft tube walls; a stilling well rises through the surface like the tank wall
+    for (const t of g.tubes || []) {
       ctx.strokeStyle = ink; ctx.lineWidth = 3; ctx.lineCap = 'butt';
-      // a stilling well rises through the surface like the tank wall
-      const yTop = g.dt.well ? pad.t - 10 : Y(g.dt.zt);
-      for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(cx + sgn * g.dt.r * scale, yTop); ctx.lineTo(cx + sgn * g.dt.r * scale, Y(g.dt.zb)); ctx.stroke(); }
+      const yTop = t.well ? pad.t - 10 : Y(t.zt);
+      for (const sgn of [-1, 1]) { ctx.beginPath(); ctx.moveTo(cx + sgn * t.r * scale, yTop); ctx.lineTo(cx + sgn * t.r * scale, Y(t.zb)); ctx.stroke(); }
       ctx.lineWidth = 1;
     }
     // shaft and impeller
     ctx.strokeStyle = ink; ctx.fillStyle = ink;
     const shaft = Math.max(2, 0.02 * g.T * scale);
     ctx.globalAlpha = 0.85;
-    ctx.fillRect(cx - shaft / 2, pad.t - 10, shaft, Y(g.C) - pad.t + 10);
+    if (!g.noAgitator) ctx.fillRect(cx - shaft / 2, pad.t - 10, shaft, Y(g.C) - pad.t + 10);
     for (const m of g.imps) {
       for (const sgn of [-1, 1]) {
         const xa = cx + sgn * m.rHub * scale, xb = cx + sgn * m.rTip * scale;
@@ -130,7 +138,10 @@
     ctx.globalAlpha = 1;
     // tank walls, liquid surface
     ctx.strokeStyle = ink; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(X(-g.R), pad.t - 10); ctx.lineTo(X(-g.R), Y(0)); ctx.lineTo(X(g.R), Y(0)); ctx.lineTo(X(g.R), pad.t - 10); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(X(-g.R), pad.t - 10);
+    if (g.cone) { ctx.lineTo(X(-g.R), Y(g.cone.hc)); ctx.lineTo(X(-g.cone.rOut), Y(0)); ctx.lineTo(X(g.cone.rOut), Y(0)); ctx.lineTo(X(g.R), Y(g.cone.hc)); }
+    else { ctx.lineTo(X(-g.R), Y(0)); ctx.lineTo(X(g.R), Y(0)); }
+    ctx.lineTo(X(g.R), pad.t - 10); ctx.stroke();
     ctx.lineWidth = 1; ctx.strokeStyle = ink2; ctx.setLineDash([6, 4]);
     ctx.beginPath(); ctx.moveTo(X(-g.R), Y(g.H)); ctx.lineTo(X(g.R), Y(g.H)); ctx.stroke(); ctx.setLineDash([]);
     // inlet / outlet markers
@@ -147,11 +158,19 @@
       arrow(X(rin), Y(g.H) + 2, 0, 1, 'IN', 'left');
       // each side outlet: slot on the wall, arrow out of the tank, label on a surface-coloured tag
       for (const o of g.outlets) {
+        const text = g.outlets.length > 1 ? `OUT ${o.k} · ${Math.round(o.frac * 100)}%` : 'OUT';
+        if (o.loc === 'cone') {
+          // the cone's bottom opening: a gap in the wall line and a downward arrow
+          ctx.strokeStyle = surface; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(-g.cone.rOut) + 1, Y(0)); ctx.lineTo(X(g.cone.rOut) - 1, Y(0)); ctx.stroke();
+          ctx.strokeStyle = ink; ctx.fillStyle = ink;
+          arrow(cx, Y(0) + 14, 0, 1, '', 'left');
+          ctx.textAlign = 'left'; ctx.fillText(text, cx + 7, Y(0) + 8);
+          continue;
+        }
         const y0 = Y(o.j1 * g.dz), y1 = Y(o.j0 * g.dz), ym = 0.5 * (y0 + y1);
         ctx.strokeStyle = surface; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(g.R), y0 + 1); ctx.lineTo(X(g.R), y1 - 1); ctx.stroke();
         ctx.strokeStyle = ink; ctx.fillStyle = ink;
         arrow(X(g.R) + 15, ym, 1, 0, '', 'left');
-        const text = g.outlets.length > 1 ? `OUT ${o.k} · ${Math.round(o.frac * 100)}%` : 'OUT';
         const tw = ctx.measureText(text).width + 8, tx = X(g.R) - 4 - tw, ty = Math.min(Math.max(ym, Y(g.H) + 8), Y(0) - 8);
         ctx.fillStyle = surface; ctx.globalAlpha = 0.88; ctx.fillRect(tx, ty - 7, tw, 14); ctx.globalAlpha = 1;
         ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.fillText(text, tx + 4, ty);

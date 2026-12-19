@@ -62,9 +62,9 @@
     const N = Nr * Nz, b = Nr, wd = 2 * b + 1;
     const ab = new Float64Array(N * wd), src = new Float64Array(N), outlets = [];
     const add = (r, c, val) => { ab[r * wd + (c - r + b)] += val; };
-    const tube = g.dt, solid = g.solid;
+    const tubeFace = g.tubeFace, solid = g.solid;
     for (let j = 0; j < Nz; j++) for (let i = 1; i < Nr; i++) {
-      if (tube && i === tube.iw && j >= tube.jw0 && j < tube.jw1) continue; // no transport through the draft tube wall
+      if (tubeFace && tubeFace[j * NU + i]) continue; // no transport through a draft tube wall
       const R = j * Nr + i, L = R - 1;
       if (solid && (solid[L] || solid[R])) continue; // nor into the deflector ring
       const F = u[j * NU + i] * rf[i] * dz, D = (0.5 * (Dc[L] + Dc[R]) * rf[i] * dz) / dr;
@@ -84,6 +84,14 @@
       if (wt < 0) src[(Nz - 1) * Nr + i] += -wt * rc[i] * dr;
     }
     g.outlets.forEach((o, k) => {
+      if (o.loc === 'cone') {
+        // cone bottom opening: carried out by the liquid, and solids also settle out (slip of the bottom row)
+        for (let i = 0; i < g.cone.nOut; i++) {
+          const a = rc[i] * dr, F = (-w[i] + (slip ? slip[i] : 0)) * a;
+          if (F > 0) { add(i, i, F); outlets.push([i, F, k]); }
+        }
+        return;
+      }
       for (let j = o.j0; j < o.j1; j++) {
         const uo = u[j * NU + Nr];
         if (uo > 0) { const c = j * Nr + Nr - 1, F = uo * rf[Nr] * dz; add(c, c, F); outlets.push([c, F, k]); }
@@ -123,11 +131,14 @@
       };
     });
     out.power = Math.max(0, f.torque * g.omega * g.rho);
-    // overall power number referred to the lower impeller diameter
-    out.Np = out.power / (g.rho * Math.pow(g.N, 3) * Math.pow(g.D, 5));
-    out.typNp = out.impellers.reduce((a, m) => a + m.typNp * Math.pow(m.D / g.D, 5), 0);
     out.Qimp = out.impellers.reduce((a, m) => a + m.Qimp, 0);
-    out.Nq = out.Qimp / (g.N * Math.pow(g.D, 3));
+    if (g.noAgitator) { out.Np = NaN; out.typNp = NaN; out.Nq = NaN; }
+    else {
+      // overall power number referred to the lower impeller diameter
+      out.Np = out.power / (g.rho * Math.pow(g.N, 3) * Math.pow(g.D, 5));
+      out.typNp = out.impellers.reduce((a, m) => a + m.typNp * Math.pow(m.D / g.D, 5), 0);
+      out.Nq = out.Qimp / (g.N * Math.pow(g.D, 3));
+    }
     // stream function at grid nodes: psi = integral of r*w dr
     const psi = new Float64Array((Nr + 1) * (Nz + 1));
     let pmin = 0, pmax = 0;
@@ -156,10 +167,10 @@
     out.speedMax = sMax; out.swirlMax = vMax; out.speedAvg = sAvg / vol; out.swirlAvg = vAvg / vol;
     out.nutRatio = nutAvg / vol / g.nu;
     out.pv = out.power / g.V;
-    out.regime = g.Re < 10 ? 'laminar' : g.Re < 1e4 ? 'transitional' : 'turbulent';
+    out.regime = g.noAgitator ? 'no agitator' : g.Re < 10 ? 'laminar' : g.Re < 1e4 ? 'transitional' : 'turbulent';
     // Grenville blend-time correlation (turbulent, baffled)
     out.blend95 = (5.2 * Math.pow(g.T, 1.5) * Math.pow(g.H, 0.5)) / (Math.pow(Math.max(out.Np, 1e-6), 1 / 3) * g.N * g.D * g.D);
-    out.blendValid = g.Re > 6400 && g.nBaf > 0 && !g.dt;
+    out.blendValid = !g.noAgitator && g.Re > 6400 && g.nBaf > 0 && !g.tubes.length && !g.cone;
     // upward velocity along the wall, over the ring's radial span, just below and just above it
     if (g.ring) {
       const rg = g.ring, band = Math.max(2, Math.round((0.15 * g.H) / dz));
@@ -167,13 +178,14 @@
       out.ringUpBelow = maxUp(rg.jLo - band, rg.jLo);
       out.ringUpAbove = maxUp(rg.jTop, rg.jTop + band);
     }
-    // net axial flow through the draft tube at mid-height (negative = downward)
-    if (g.dt) {
-      const jm = Math.round(0.5 * (g.dt.jw0 + g.dt.jw1));
+    // net axial flow through each draft tube at mid-height (negative = downward)
+    out.tubeFlows = g.tubes.map((t) => {
+      const jm = Math.round(0.5 * (t.jw0 + t.jw1));
       let q = 0;
-      for (let i = 0; i < g.dt.iw; i++) q += w[jm * Nr + i] * rc[i] * dr;
-      out.Qdt = 2 * Math.PI * q;
-    }
+      for (let i = 0; i < t.iw; i++) q += w[jm * Nr + i] * rc[i] * dr;
+      return 2 * Math.PI * q;
+    });
+    out.Qdt = out.tubeFlows[0];
     return out;
   }
 
@@ -301,7 +313,7 @@
     // Zwietering just-suspended speed (computed once in derive, where it can also set the speed)
     out.S = g.js.S;
     out.Njs = g.js.Njs;
-    out.ratio = out.Njs > 0 ? g.N / out.Njs : Infinity;
+    out.ratio = g.noAgitator ? 0 : out.Njs > 0 ? g.N / out.Njs : Infinity;
     out.rhoSlurry = 1 / (x / rhoS + (1 - x) / rhoL);
     out.rhoS = rhoS;
     return out;
@@ -325,7 +337,7 @@
     const cv = new Float64Array(N).fill(cRef), cOld = new Float64Array(N), slip = new Float64Array(N + Nr), hSlip = new Float64Array(N + Nr), rhs = new Float64Array(N);
     let vol = 0;
     for (let c = 0; c < N; c++) vol += V[c];
-    const nOut = g.outlets.length, fk = new Float64Array(nOut);
+    const nOut = g.outlets.length, fk = new Float64Array(nOut), coneOut = g.outlets.some((o) => o.loc === 'cone');
     const tSettle = g.H / st.vt, MAX_IT = 600, RES_TOL = 2e-4, CLOSE_TOL = 2e-3;
     // packing factor on settling into the cell below: 1 when it has room, falling to 0 at packing;
     // RAMP is the width of the transition
@@ -339,16 +351,9 @@
         hSlip[up] = st.vt * Math.pow(Math.max(0, 1 - cv[up]), st.nRZ); // hindered settling velocity
         slip[up] = hSlip[up] * room(cv[up - Nr]);
       }
-      // solids landing on a ring top steeper than the angle of repose slide inward, cell by cell, off its edge
-      let slides = null;
-      if (g.ring && g.ring.slides) {
-        slides = [];
-        for (const { i, jHi } of g.ring.cols) {
-          if (jHi >= Nz) continue;
-          const from = jHi * Nr + i, to = from - 1;
-          slides.push([from, to, hSlip[from] * room(cv[to]) * rc[i] * g.dr]);
-        }
-      }
+      if (coneOut) for (let i = 0; i < g.cone.nOut; i++) slip[i] = st.vt * Math.pow(Math.max(0, 1 - cv[i]), st.nRZ);
+      // solids landing on a cone wall or ring top steeper than the angle of repose slide inward, cell by cell
+      const slides = g.slides.length ? g.slides.map(([from, to, i]) => [from, to, hSlip[from] * room(cv[to]) * rc[i] * g.dr]) : null;
       const op = buildOperator(f, Dc, slip, slides), b = op.b, wd = 2 * b + 1;
       fin = 0;
       for (let c = 0; c < N; c++) {
@@ -411,7 +416,7 @@
         s += cv[c] * rc[i]; a += rc[i];
         var_ += (cv[c] - mean) * (cv[c] - mean) * V[c];
         if (cv[c] > cMaxV) cMaxV = cv[c];
-        if (j === 0 && cv[c] > bottomMax) bottomMax = cv[c];
+        if (j === g.jFloor[i] && cv[c] > bottomMax) bottomMax = cv[c];
         if ((j + 0.5) / Nz <= 0.1) lowMass += cv[c] * V[c];
         if (cv[c] >= BED) { if (g.ring && i >= g.ring.iIn && j >= g.ring.jLo) ringDep += V[c]; else bedVol += V[c]; }
       }
@@ -420,16 +425,17 @@
     // settled bed: packed cells connected to the floor, column by column
     const bedH = new Float64Array(Nr);
     let bedMax = 0;
+    // (bedH is the height of the bed's top above the tank bottom; on a cone it starts at the column's floor)
     for (let i = 0; i < Nr; i++) {
-      let j = 0;
+      let j = g.jFloor[i];
       while (j < Nz && cv[j * Nr + i] >= BED) j++;
-      bedH[i] = j * g.dz;
-      if (bedH[i] > bedMax) bedMax = bedH[i];
+      bedH[i] = j > g.jFloor[i] ? j * g.dz : 0;
+      if (j > g.jFloor[i]) bedMax = Math.max(bedMax, (j - g.jFloor[i]) * g.dz);
     }
     const lowImp = g.imps[0];
     let bedAtImpeller = false;
-    for (let i = 0; i < Nr; i++) if (rc[i] <= lowImp.rTip && bedH[i] > lowImp.zLo) bedAtImpeller = true;
-    const bedAtOutlets = g.outlets.filter((o) => bedH[Nr - 1] > o.j0 * g.dz).map((o) => o.name);
+    if (lowImp) for (let i = 0; i < Nr; i++) if (rc[i] <= lowImp.rTip && bedH[i] > lowImp.zLo) bedAtImpeller = true;
+    const bedAtOutlets = g.outlets.filter((o) => (o.loc === 'cone' ? bedH[0] > 0 : bedH[Nr - 1] > o.j0 * g.dz)).map((o) => o.name);
     let cloud = 0;
     for (let j = Nz - 1; j >= 0; j--) if (prof[j] >= 0.5) {
       cloud = j === Nz - 1 ? 1 : (j + 0.5 + (prof[j] - 0.5) / Math.max(prof[j] - prof[j + 1], 1e-12)) / Nz;
@@ -450,9 +456,10 @@
       });
       if (ring.packedOnTop) ring.deposit = true;
     }
-    if (g.dt) tube = { mean: zoneMean((i, j) => i < g.dt.iw && j >= g.dt.jw0 && j < g.dt.jw1) };
+    const tubes = g.tubes.map((t) => ({ mean: zoneMean((i, j) => i < t.iw && j >= t.jw0 && j < t.jw1) }));
+    tube = tubes[0] || null;
     return {
-      ring, tube,
+      ring, tube, tubes, cone: g.cone ? coneWall(f, st, cv, cRef) : null,
       cv, cRef, refIsFeed: cont, cPack: C_MAX, profile: prof, cloudHeight: Math.min(1, cloud),
       mean, accumulation: mean / cRef, inventoryKg: mean * g.V * st.rhoS,
       solidsResTime: cont ? (mean * g.V) / (g.Q * cRef) : null,
@@ -470,20 +477,42 @@
    * repose. On a shallower top a deposit forms unless the flow over it can lift particles (Shields
    * criterion, Soulsby-Whitehouse threshold); a deposit grows into a wedge at the angle of repose.
    */
-  function ringTop(f, st, topPeak) {
-    const g = f.g, rg = g.ring, Nr = g.Nr, NU = Nr + 1, nu = g.nu, s = st.rhoS / g.rho;
+  // Shields threshold friction velocity for lifting a resting particle (Soulsby-Whitehouse)
+  function uStarCritical(g, st) {
+    const nu = g.nu, s = st.rhoS / g.rho;
     const Dstar = st.d * Math.pow(((s - 1) * GRAV) / (nu * nu), 1 / 3);
     const shields = 0.3 / (1 + 1.2 * Dstar) + 0.055 * (1 - Math.exp(-0.02 * Dstar));
-    const uStarCrit = Math.sqrt(Math.max(0, shields * (s - 1) * GRAV * st.d));
-    // friction velocity over the top, from the speed (including swirl) in the cell resting on it
-    let uStarMin = Infinity;
-    for (const { i, jHi } of rg.cols) {
-      if (jHi >= g.Nz) continue;
-      const c = jHi * Nr + i, uc = 0.5 * (f.u[jHi * NU + i] + f.u[jHi * NU + i + 1]), wc = 0.5 * (f.w[c] + f.w[c + Nr]);
-      const U = Math.hypot(uc, wc, f.v[c]), y = 0.5 * g.dz;
-      const uStar = Math.max(Math.sqrt((nu * U) / y), U * Math.sqrt(0.0225 * Math.pow(Math.max((U * y) / nu, 1e-9), -0.25)));
-      uStarMin = Math.min(uStarMin, uStar);
+    return Math.sqrt(Math.max(0, shields * (s - 1) * GRAV * st.d));
+  }
+  // friction velocity over a surface, from the speed (including swirl) in the cell resting on it
+  function uStarAt(f, j, i) {
+    const g = f.g, Nr = g.Nr, NU = Nr + 1, nu = g.nu, c = j * Nr + i;
+    const uc = 0.5 * (f.u[j * NU + i] + f.u[j * NU + i + 1]), wc = 0.5 * (f.w[c] + f.w[c + Nr]);
+    const U = Math.hypot(uc, wc, f.v[c]), y = 0.5 * g.dz;
+    return Math.max(Math.sqrt((nu * U) / y), U * Math.sqrt(0.0225 * Math.pow(Math.max((U * y) / nu, 1e-9), -0.25)));
+  }
+
+  /**
+   * Solids on a cone wall shallower than the angle of repose: where the flow over it cannot lift them
+   * (Shields), they stay. Returns the share of the cone's wall area where that happens with solids present.
+   */
+  function coneWall(f, st, cv, cRef) {
+    const g = f.g, Nr = g.Nr, uStarCrit = uStarCritical(g, st);
+    let area = 0, held = 0, uStarMin = Infinity;
+    for (let i = 0; i < Nr; i++) {
+      const j = g.jFloor[i];
+      if (j < 1 || j >= g.Nz) continue;
+      const a = f.rc[i], uS = uStarAt(f, j, i);
+      area += a; uStarMin = Math.min(uStarMin, uS);
+      if (!g.cone.slides && uS < uStarCrit && cv[j * Nr + i] > 1e-3 * cRef) held += a;
     }
+    return { slides: g.cone.slides, uStarMin, uStarCrit, depositFraction: area > 0 ? held / area : 0 };
+  }
+
+  function ringTop(f, st, topPeak) {
+    const g = f.g, rg = g.ring, uStarCrit = uStarCritical(g, st);
+    let uStarMin = Infinity;
+    for (const { i, jHi } of rg.cols) if (jHi < g.Nz) uStarMin = Math.min(uStarMin, uStarAt(f, jHi, i));
     const reached = topPeak > 1e-3, scoured = uStarMin >= uStarCrit;
     const deposit = !rg.slides && reached && !scoured;
     // wedge between the ring top (angle a) and a repose-angle surface through the inner edge, round the tank
@@ -492,12 +521,17 @@
     return { uStarMin, uStarCrit, scoured, reached, deposit, depositKg };
   }
 
-  function suspensionState(st, sol, hy) {
+  function suspensionState(st, sol, hy, noAgitator) {
     if (!st.active) return { level: 'none', label: 'No solids' };
     if (st.vt <= 0) return { level: 'ok', label: 'Buoyant or neutrally buoyant particles: no settling' };
     if (hy && st.settleTime > 150 * hy.tCirc) return { level: 'good', label: 'Slow-settling particles: carried with the liquid' };
     if (sol && sol.bedAtImpeller) return { level: 'critical', label: 'Settled bed buries the impeller at steady state' };
     if (sol && sol.bedFraction > 0.005) return { level: 'critical', label: 'Settled bed builds up at steady state' };
+    if (noAgitator) {
+      if (sol && sol.bedFraction > 0.0005) return { level: 'warning', label: 'Without an agitator, solids settle into a bed' };
+      if (sol && sol.rsd < 0.15) return { level: 'good', label: 'Near-uniform without agitation' };
+      return { level: 'warning', label: 'Without an agitator, the solids stratify' };
+    }
     const r = st.ratio;
     if (r < 0.8) return { level: 'critical', label: 'Below the just-suspended speed: solids rest on the bottom' };
     if (r < 1) return { level: 'warning', label: 'Partial suspension: some solids rest on the bottom' };
@@ -527,7 +561,7 @@
       for (const o of rt.outlets) o.fEarly = Fat(o.F, hy.tCirc);
     }
     res.solids = await solids(f, hy, st, phase(0.92, 1));
-    res.suspension = suspensionState(st, res.solids, hy);
+    res.suspension = suspensionState(st, res.solids, hy, g.noAgitator);
     res.wallSeconds = (Date.now() - t0) / 1000;
     return res;
   };

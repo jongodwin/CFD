@@ -22,6 +22,6 @@ const C = globalThis.CSTR;
   const split = rtd ? rtd.outlets.reduce((a, o) => a + o.frac * o.tMean, 0) / rtd.tau : 1;
   // at long-term steady state the discharge carries all the feed solids
   if (so && so.hasOutlet && so.converged && Math.abs(so.closure - 1) > 0.01) ok0 = false;
-  let ok = ok0 && isFinite(h.Np) && h.Np > 0 && (!rtd || (Math.abs(rtd.tMean / rtd.tau - 1) < 0.05 && Math.abs(split - 1) < 0.05));
+  let ok = ok0 && (r.g.noAgitator || (isFinite(h.Np) && h.Np > 0)) && (!rtd || (Math.abs(rtd.tMean / rtd.tau - 1) < 0.05 && Math.abs(split - 1) < 0.05));
   if (!ok) { console.error('SMOKE TEST FAILED'); process.exit(1); }
 })().catch((e) => { console.error(e); process.exit(1); });

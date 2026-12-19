@@ -23,11 +23,14 @@
   /** Input columns in sheet order: [key, header, unit or allowed values, extra]. */
   const INPUTS = [
     ['tankD', 'Tank diameter (m)'], ['tankH', 'Liquid height (m)'],
+    ['bottomType', 'Tank bottom (flat/cone)', { choices: [['flat', 'flat'], ['cone', 'cone']] }],
+    ['coneAngle', 'Cone angle from horizontal (deg)'], ['coneOutD', 'Cone bottom opening diameter (m)'],
     ['baffleN', 'Baffle count'], ['baffleW', 'Baffle width (% of T)'], ['baffleGap', 'Baffle wall gap (% of T)'],
     ['baffleBot', 'Baffle bottom height (m)'], ['baffleTop', 'Baffle top height (m)'],
     ['draftTube', 'Draft tube (yes/no)', yesNo('draftTube')], ['dtD', 'Draft tube diameter (m)'], ['dtBot', 'Draft tube bottom height (m)'], ['dtTop', 'Draft tube top height (m)'],
+    ['draftTube2', 'Second draft tube (yes/no)', yesNo('draftTube2')], ['dt2D', 'Second draft tube diameter (m)'], ['dt2Bot', 'Second draft tube bottom height (m)'], ['dt2Top', 'Second draft tube top height (m)'],
     ['ringOn', 'Deflector ring (yes/no)', yesNo('ringOn')], ['ringH', 'Ring underside height (m)'], ['ringW', 'Ring width from wall (m)'], ['ringAngle', 'Ring top slope (deg)'],
-    ['impCount', 'Impellers on shaft (1/2)', { choices: [[1, '1'], [2, '2']], parse: (v) => (v === '1' || v === 'single' ? 1 : v === '2' || v === 'dual' ? 2 : undefined) }],
+    ['impCount', 'Impellers on shaft (0/1/2)', { aliases: ['Impellers on shaft (1/2)'], choices: [[0, '0'], [1, '1'], [2, '2']], parse: (v) => (['0', 'none', 'no', 'no agitator'].includes(v) ? 0 : v === '1' || v === 'single' ? 1 : v === '2' || v === 'dual' ? 2 : undefined) }],
     ['speedMode', 'Speed setting (rpm or N/Njs)', { choices: [['rpm', 'rpm'], ['njs', 'N/Njs']], parse: (v) => (v === 'rpm' ? 'rpm' : ['n/njs', 'njs', 'ratio', 'n/n js'].includes(v) ? 'njs' : undefined) }],
     ['rpm', 'Shaft speed (rpm)'], ['njsRatio', 'N/Njs ratio'],
     ['impType', 'Impeller type', { choices: impChoices, parse: impParse }], ['impD', 'Impeller diameter (m)'], ['impC', 'Impeller clearance (m)'],
@@ -36,7 +39,10 @@
     ['imp2Blades', 'Upper impeller blades'], ['imp2WD', 'Upper impeller blade width (x D)'], ['imp2Angle', 'Upper impeller blade angle (deg)'], ['imp2Dir', 'Upper impeller pumping (down/up)', dirChoice('imp2Dir')],
     ['mu', 'Viscosity (mPa.s)'], ['rho', 'Liquid density (kg/m3)'],
     ['flow', 'Flow rate (m3/h)'], ['inletPos', 'Feed radius (x R)'], ['outletCount', 'Outlets (1/2)', { choices: [[1, '1'], [2, '2']], parse: (v) => (v === '1' ? 1 : v === '2' ? 2 : undefined) }],
-    ['out1H', 'Outlet 1 height (m)'], ['out2H', 'Outlet 2 height (m)'], ['out1Frac', 'Outlet 1 share of flow (%)'],
+    ['out1Loc', 'Outlet 1 location (side/cone)', { choices: [['side', 'side'], ['cone', 'cone']], parse: (v) => (v.startsWith('side') ? 'side' : v.startsWith('cone') || v === 'bottom' ? 'cone' : undefined) }],
+    ['out1H', 'Outlet 1 height (m)'],
+    ['out2Loc', 'Outlet 2 location (side/cone)', { choices: [['side', 'side'], ['cone', 'cone']], parse: (v) => (v.startsWith('side') ? 'side' : v.startsWith('cone') || v === 'bottom' ? 'cone' : undefined) }],
+    ['out2H', 'Outlet 2 height (m)'], ['out1Frac', 'Outlet 1 share of flow (%)'],
     ['dp', 'Particle size (um)'], ['rhoS', 'Particle density (kg/m3)'], ['wt', 'Feed solids (wt %)'], ['repose', 'Angle of repose (deg)'],
     ['res', 'Grid (28, 40 or 56)', { choices: [[28, '28'], [40, '40'], [56, '56']], parse: (v) => ({ 28: 28, 40: 40, 56: 56, fast: 28, standard: 40, fine: 56 }[v]) }],
   ].map(([key, header, extra]) => Object.assign({ key, header }, extra || {}));
@@ -79,11 +85,14 @@
     ['Ring: solids near wall below (x feed)', (r) => (r.solids && r.solids.ring ? sig(r.solids.ring.wallBelow) : '')], ['Ring: solids near wall above (x feed)', (r) => (r.solids && r.solids.ring ? sig(r.solids.ring.wallAbove) : '')],
     ['Ring: top surface', (r) => (r.solids && r.solids.ring ? (r.solids.ring.deposit ? 'deposit' : 'clear') : '')], ['Ring: top deposit (kg)', (r) => (r.solids && r.solids.ring ? sig(r.solids.ring.depositKg) : '')],
     ['Solids inside draft tube or well (x feed)', (r) => (r.solids && r.solids.tube ? sig(r.solids.tube.mean) : '')],
+    ['Cone wall area with solids building up (%)', (r) => (r.solids && r.solids.cone ? sig(r.solids.cone.depositFraction * 100) : '')],
+    ['Second draft tube net flow (m3/h, + up)', (r) => (r.g.tubes[1] ? sig(r.hydro.tubeFlows[1] * 3600) : '')],
+    ['Solids inside second draft tube (x feed)', (r) => (r.solids && r.solids.tubes && r.solids.tubes[1] ? sig(r.solids.tubes[1].mean) : '')],
   ];
 
   const norm = (s) => String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
   const byHeader = new Map();
-  for (const c of INPUTS) { byHeader.set(norm(c.header), c); byHeader.set(norm(c.key), c); }
+  for (const c of INPUTS) { byHeader.set(norm(c.header), c); byHeader.set(norm(c.key), c); for (const a of c.aliases || []) byHeader.set(norm(a), c); }
 
   /** Parse one cell for an input column; returns {value} or {error}; blank cells return {}. */
   function parseCell(col, raw) {
@@ -173,6 +182,9 @@
       [],
       ['Speed setting', 'rpm uses "Shaft speed (rpm)"; N/Njs sets the speed to "N/Njs ratio" times the Zwietering just-suspended speed.'],
       ['Impeller type', 'Changing the type in a row without blade details uses that type\'s standard blades, width and angle.'],
+      ['Tank bottom', 'cone adds a cone from its bottom opening up to the wall at the cone angle; every height is then measured from the bottom of the cone.'],
+      ['Outlet location', 'cone puts the outlet at the cone\'s bottom opening (its height is ignored); only with a cone bottom, and only one outlet.'],
+      ['Impellers on shaft', '0 runs the tank with no agitator: only the feed and discharge move the liquid.'],
     ];
     const wg = XLSX.utils.aoa_to_sheet(guide);
     wg['!cols'] = [{ wch: 40 }, { wch: 70 }, { wch: 16 }];

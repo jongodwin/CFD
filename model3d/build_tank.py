@@ -3,6 +3,9 @@ Build a 3D CAD model of a CSTR Flow Lab tank from one row of a batch spreadsheet
 
     python model3d/build_tank.py runs.xlsx [--row N] [--out model3d/out]
 
+Handles flat or cone bottoms (with a side or cone-bottom outlet), up to two concentric draft tubes or
+stilling wells, and tanks with no agitator.
+
 Writes tank.step (assembly of named solids, millimetres), tank.stl and tank.glb (for the
 viewer), plus tank-params.json with the dimensions used and every assumption made.
 Needs CadQuery and openpyxl (pip install cadquery openpyxl).
@@ -26,6 +29,8 @@ DEFAULTS = dict(
     impType='pbt', impD=0.4, impC=0.25, impBlades=4, impWD=0.2, impAngle=45, impDir='down',
     impCount=1, imp2Type='pbt', imp2D=0.4, imp2C=0.65, imp2Blades=4, imp2WD=0.2, imp2Angle=45, imp2Dir='down',
     flow=2.0, inletPos=0.7, outletCount=2, out1H=0.1, out2H=1.0, out1Frac=50,
+    bottomType='flat', coneAngle=45, coneOutD=0.1, out1Loc='side', out2Loc='side',
+    draftTube2=0, dt2D=0.7, dt2Bot=0.15, dt2Top=0.9,
 )
 HUB = dict(rushton=0.25, pbt=0.1, hydrofoil=0.1, paddle=0.1)  # blade root radius / D (js/solver.js)
 
@@ -38,7 +43,7 @@ HEADERS = {
     'Draft tube bottom height (m)': 'dtBot', 'Draft tube top height (m)': 'dtTop',
     'Deflector ring (yes/no)': 'ringOn', 'Ring underside height (m)': 'ringH',
     'Ring width from wall (m)': 'ringW', 'Ring top slope (deg)': 'ringAngle',
-    'Impellers on shaft (1/2)': 'impCount', 'Impeller type': 'impType', 'Impeller diameter (m)': 'impD',
+    'Impellers on shaft (1/2)': 'impCount', 'Impellers on shaft (0/1/2)': 'impCount', 'Impeller type': 'impType', 'Impeller diameter (m)': 'impD',
     'Impeller clearance (m)': 'impC', 'Impeller blades': 'impBlades', 'Impeller blade width (x D)': 'impWD',
     'Impeller blade angle (deg)': 'impAngle', 'Impeller pumping (down/up)': 'impDir',
     'Upper impeller type': 'imp2Type', 'Upper impeller diameter (m)': 'imp2D', 'Upper impeller height (m)': 'imp2C',
@@ -46,6 +51,11 @@ HEADERS = {
     'Upper impeller blade angle (deg)': 'imp2Angle', 'Upper impeller pumping (down/up)': 'imp2Dir',
     'Flow rate (m3/h)': 'flow', 'Feed radius (x R)': 'inletPos', 'Outlets (1/2)': 'outletCount',
     'Outlet 1 height (m)': 'out1H', 'Outlet 2 height (m)': 'out2H', 'Outlet 1 share of flow (%)': 'out1Frac',
+    'Tank bottom (flat/cone)': 'bottomType', 'Cone angle from horizontal (deg)': 'coneAngle',
+    'Cone bottom opening diameter (m)': 'coneOutD', 'Outlet 1 location (side/cone)': 'out1Loc',
+    'Outlet 2 location (side/cone)': 'out2Loc', 'Second draft tube (yes/no)': 'draftTube2',
+    'Second draft tube diameter (m)': 'dt2D', 'Second draft tube bottom height (m)': 'dt2Bot',
+    'Second draft tube top height (m)': 'dt2Top',
 }
 YES = {'yes', 'y', 'on', 'true', '1'}
 
@@ -67,8 +77,15 @@ def read_row(path, row):
         key = HEADERS.get(h)
         if key is None or v in (None, ''):
             continue
-        if key in ('draftTube', 'ringOn'):
+        if key in ('draftTube', 'draftTube2', 'ringOn'):
             v = 1 if str(v).strip().lower() in YES else 0
+        elif key == 'impCount':
+            s = str(v).strip().lower()
+            v = 0 if s in ('0', '0.0', 'none', 'no', 'no agitator') else 2 if s in ('2', '2.0', 'dual') else 1
+        elif key == 'bottomType':
+            v = 'cone' if str(v).strip().lower().startswith('cone') else 'flat'
+        elif key in ('out1Loc', 'out2Loc'):
+            v = 'cone' if str(v).strip().lower().startswith(('cone', 'bottom')) else 'side'
         elif key in ('impType', 'imp2Type'):
             s = str(v).strip().lower()
             v = 'pbt' if s.startswith('pitch') else next((k for k in HUB if s.startswith(k)), s)
@@ -93,20 +110,40 @@ def build(p):
     def add(name, shape, color):
         parts.append((name, shape, color))
 
-    # ---- shell: flat bottom, open top
-    shell = (cq.Workplane('XY').circle(R + t_shell).circle(R).extrude(top)
-             .union(cq.Workplane('XY').workplane(offset=-t_shell).circle(R + t_shell).extrude(t_shell)))
+    # ---- shell: open top; flat bottom plate, or a cone from its bottom opening up to the wall
+    cone = None
+    if p['bottomType'] == 'cone':
+        r_out = p['coneOutD'] / 2 * mm
+        hc = (R - r_out) * math.tan(math.radians(p['coneAngle']))
+        cone = dict(angle=p['coneAngle'], opening=2 * r_out, height=hc)
+        # plate measured square to the cone wall: its horizontal thickness is t / sin(angle)
+        tx = t_shell / math.sin(math.radians(p['coneAngle']))
+        outer = cq.Solid.makeCone(r_out + tx, R + t_shell, hc)  # meets the cylinder flush at the top
+        inner = cq.Solid.makeCone(r_out, R, hc)
+        shell = (cq.Workplane('XY').workplane(offset=hc).circle(R + t_shell).circle(R).extrude(top - hc)
+                 .union(cq.Workplane('XY').add(outer.cut(inner))))
+    else:
+        shell = (cq.Workplane('XY').circle(R + t_shell).circle(R).extrude(top)
+                 .union(cq.Workplane('XY').workplane(offset=-t_shell).circle(R + t_shell).extrude(t_shell)))
 
     # ---- outlets: nozzles through the shell (positions between baffles)
     outlets = []
     n_out = int(round(p['outletCount']))
     shares = [p['out1Frac'] / 100.0, 1 - p['out1Frac'] / 100.0] if n_out == 2 else [1.0]
     heights = [p['out1H'] * mm, p['out2H'] * mm][:n_out]
+    locs = [p['out1Loc'], p['out2Loc']][:n_out]
     A['outlet nozzle size'] = 'sized for about 1.5 m/s at each outlet\'s share of the flow'
     A['outlet nozzle angles (deg)'] = [45.0, 225.0][:n_out]
     for k, (h, share) in enumerate(zip(heights, shares)):
         q = p['flow'] / 3600.0 * share
         d = max(100.0, math.sqrt(4 * q / (math.pi * 1.5)) * mm)
+        if cone and locs[k] == 'cone':
+            # nozzle straight down from the cone's bottom opening, the opening's own size
+            dn = cone['opening']
+            noz = cq.Workplane('XY').workplane(offset=-400).circle(dn / 2 + 8).circle(dn / 2).extrude(400)
+            outlets.append(dict(name=f'Outlet {k + 1}', kind='cone bottom', share=share, nozzle_mm=round(dn), centre_mm=0, angle_deg=None))
+            add(f'Outlet {k + 1} nozzle', noz, (0.36, 0.42, 0.50))
+            continue
         overflow = h >= H - 1
         zc = H + d / 2 if overflow else min(max(h, d / 2 + 50), top - d / 2 - 50)  # overflow: invert at the liquid level
         ang = [45.0, 225.0][k]
@@ -124,7 +161,7 @@ def build(p):
     nb = int(round(p['baffleN']))
     bw = p['baffleW'] / 100 * p['tankD'] * mm
     gap = p['baffleGap'] / 100 * p['tankD'] * mm
-    b_bot = p['baffleBot'] * mm
+    b_bot = max(p['baffleBot'] * mm, cone['height'] if cone else 0.0)  # baffles stop at the top of a cone
     b_top = min(H, p['baffleTop'] * mm)
     A['baffle angles (deg)'] = [i * 360.0 / nb for i in range(nb)] if nb else []
     for i in range(nb):
@@ -143,27 +180,32 @@ def build(p):
         ring = prof.revolve(360, (0, 0, 0), (0, 1, 0))
         add('Deflector ring', ring, (0.85, 0.55, 0.20))
 
-    # ---- draft tube or stilling well
-    well = None
-    if p['draftTube']:
+    # ---- draft tubes or stilling wells (up to two, concentric)
+    tubes = []
+    for k, (on, dkey, bkey, tkey) in enumerate([('draftTube', 'dtD', 'dtBot', 'dtTop'), ('draftTube2', 'dt2D', 'dt2Bot', 'dt2Top')]):
+        if not p[on]:
+            continue
         t_dt = A['draft tube wall thickness (mm)'] = 10.0
-        rdt = p['dtD'] / 2 * mm
-        zb = p['dtBot'] * mm
-        zt = p['dtTop'] * mm
+        rdt = p[dkey] / 2 * mm
+        zb = p[bkey] * mm
+        zt = p[tkey] * mm
         is_well = zt >= H - 1
         zt = top if is_well else zt  # a stilling well rises through the surface to the shell top
-        well = cq.Workplane('XY').workplane(offset=zb).circle(rdt + t_dt).circle(rdt).extrude(zt - zb)
-        add('Stilling well' if is_well else 'Draft tube', well, (0.20, 0.55, 0.60))
+        tube = cq.Workplane('XY').workplane(offset=zb).circle(rdt + t_dt).circle(rdt).extrude(zt - zb)
+        label = ('Stilling well' if is_well else 'Draft tube') + (' 2' if k == 1 else '')
+        tubes.append(dict(name=label, diameter=2 * rdt, bottom=zb, top=p[tkey] * mm, well=is_well))
+        add(label, tube, (0.20, 0.55, 0.60) if k == 0 else (0.25, 0.62, 0.48))
 
     # ---- impellers, shaft, drive
     d_shaft = A['shaft diameter (mm)'] = 150.0
-    imps = [('Impeller', p['impType'], p['impD'], p['impC'], p['impBlades'], p['impWD'], p['impAngle'], p['impDir'])]
-    if int(round(p['impCount'])) == 2:
+    n_imp = int(round(p['impCount']))
+    imps = [('Impeller', p['impType'], p['impD'], p['impC'], p['impBlades'], p['impWD'], p['impAngle'], p['impDir'])] if n_imp >= 1 else []
+    if n_imp == 2:
         imps.append(('Upper impeller', p['imp2Type'], p['imp2D'], p['imp2C'], p['imp2Blades'], p['imp2WD'], p['imp2Angle'], p['imp2Dir']))
     A['rotation'] = 'counter-clockwise seen from above'
     A['blade form'] = 'flat pitched plates (real hydrofoils are cambered and twisted)'
     t_blade = A['blade thickness (mm)'] = 20.0
-    lowest = min(C for _, _, _, C, *_ in imps) * mm
+    lowest = min(C for _, _, _, C, *_ in imps) * mm if imps else None
     for name, typ, D, C, nbl, wd, ang, direction in imps:
         D *= mm; C *= mm
         r_hub = HUB.get(typ, 0.1) * D
@@ -182,16 +224,19 @@ def build(p):
             imp = imp.union(blade)
         add(name, imp, (0.16, 0.42, 0.78))
     shaft_top = top + 1200
-    shaft = cq.Workplane('XY').workplane(offset=lowest - 150).circle(d_shaft / 2).extrude(shaft_top - (lowest - 150))
-    add('Shaft', shaft, (0.30, 0.33, 0.38))
-    # drive support: a bridge beam across the top and a gearbox block
-    beam_h, beam_w = 500.0, 400.0
-    A['drive and bridge'] = 'indicative only: a 500 mm beam across the top and a gearbox block'
-    bridge = (cq.Workplane('XY').box(2 * R + 2 * t_shell + 400, beam_w, beam_h, centered=(True, True, False))
-              .translate((0, 0, top)).cut(cq.Workplane('XY').circle(d_shaft / 2 + 20).extrude(top + beam_h + 10)))
-    gear = cq.Workplane('XY').box(1200, 900, 900, centered=(True, True, False)).translate((0, 0, top + beam_h))
-    add('Drive bridge', bridge, (0.40, 0.44, 0.48))
-    add('Gearbox', gear, (0.30, 0.50, 0.42))
+    if imps:
+        shaft = cq.Workplane('XY').workplane(offset=lowest - 150).circle(d_shaft / 2).extrude(shaft_top - (lowest - 150))
+        add('Shaft', shaft, (0.30, 0.33, 0.38))
+        # drive support: a bridge beam across the top and a gearbox block
+        beam_h, beam_w = 500.0, 400.0
+        A['drive and bridge'] = 'indicative only: a 500 mm beam across the top and a gearbox block'
+        bridge = (cq.Workplane('XY').box(2 * R + 2 * t_shell + 400, beam_w, beam_h, centered=(True, True, False))
+                  .translate((0, 0, top)).cut(cq.Workplane('XY').circle(d_shaft / 2 + 20).extrude(top + beam_h + 10)))
+        gear = cq.Workplane('XY').box(1200, 900, 900, centered=(True, True, False)).translate((0, 0, top + beam_h))
+        add('Drive bridge', bridge, (0.40, 0.44, 0.48))
+        add('Gearbox', gear, (0.30, 0.50, 0.42))
+    else:
+        A['agitator'] = 'none: no shaft, drive or bridge'
 
     # ---- feed pipe to just above the liquid surface at the feed radius
     q = p['flow'] / 3600.0
@@ -205,7 +250,7 @@ def build(p):
     info = dict(units='mm', R=R, H=H, top=top, t_shell=t_shell, outlets=outlets, feed_radius=r_feed, feed_pipe_mm=round(d_feed),
                 baffles=dict(count=nb, width=bw, gap=gap, bottom=b_bot, top=b_top),
                 ring=dict(inner=R - p['ringW'] * mm, underside=p['ringH'] * mm, width=p['ringW'] * mm, slope=p['ringAngle']) if p['ringOn'] else None,
-                well=dict(diameter=p['dtD'] * mm, bottom=p['dtBot'] * mm, top=p['dtTop'] * mm) if p['draftTube'] else None,
+                well=tubes[0] if tubes else None, tubes=tubes, cone=cone,
                 impellers=[dict(name=n, type=t, D=D * mm, C=C * mm, blades=int(round(b)), width=wd, angle=a, pumping=d) for n, t, D, C, b, wd, a, d in imps],
                 assumptions=A)
     return parts, info

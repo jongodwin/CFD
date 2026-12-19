@@ -40,9 +40,10 @@ Saving rewrites the workbook, so cell formatting in the Runs sheet is not kept.
 
 ### 3D CAD model of a run
 
-`model3d/build_tank.py` builds a solid model of the tank for one row of a batch spreadsheet: shell,
-baffles, deflector ring, draft tube or stilling well, impellers, shaft, drive, feed pipe and outlet
-nozzles, each a named solid.
+`model3d/build_tank.py` builds a solid model of the tank for one row of a batch spreadsheet: shell
+(flat or cone bottom), baffles, deflector ring, up to two draft tubes or stilling wells, impellers,
+shaft, drive, feed pipe and outlet nozzles (side or cone bottom), each a named solid. A run with no
+agitator gets no shaft or drive.
 
 ```
 pip install -r model3d/requirements.txt
@@ -76,14 +77,14 @@ node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'
 
 | Group | Parameters |
 |---|---|
-| Tank | diameter, liquid height |
+| Tank | diameter, liquid height, flat or cone bottom (cone angle from horizontal and bottom-opening diameter; heights are then measured from the bottom of the cone) |
 | Baffles | count (0 = unbaffled), width, wall gap, bottom and top height (part-height baffles) |
-| Draft tube | none, or a draft tube with diameter, bottom height and top height; a top at the liquid level makes it a stilling well open only at the bottom |
+| Draft tubes | up to two concentric tubes, each with diameter, bottom height and top height; a top at the liquid level makes a tube a stilling well open only at the bottom |
 | Deflector ring | none, or a bevelled ring on the tank wall with underside height, width from the wall and top slope; the solids' angle of repose decides whether solids slide off its top |
-| Agitator | single or dual impellers on one shaft; shaft speed in rpm, or as a ratio to the just-suspended speed (N/Njs) |
+| Agitator | no agitator, or single or dual impellers on one shaft; shaft speed in rpm, or as a ratio to the just-suspended speed (N/Njs) |
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
-| Through-flow | flow rate, feed radius, one or two side-wall outlets, height of each outlet (equal to the liquid level for an overflow), share of the flow through each |
+| Through-flow | flow rate, feed radius, one or two outlets, each on the side wall at a set height (equal to the liquid level for an overflow) or, with a cone, at the cone's bottom opening; share of the flow through each |
 | Solids | particle size, particle density, feed solids concentration (the tank loading when there is no through-flow) |
 | Numerics | grid resolution |
 
@@ -121,6 +122,12 @@ node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'
 - Flat bottom, flat free surface, Newtonian liquid, no gas.
 - Power and pumping numbers come from the solved field and typically land within about 30% of
   published values (for example Rushton Np ≈ 4.3 against 5; pitched blade Np ≈ 1.1 against 1.3).
+- Cone bottom: the cone wall is a staircase of grid cells, solids slide down it only when it is steeper
+  than the angle of repose, baffles act only above it, and the just-suspended correlation is for flat
+  bottoms. A cone-bottom outlet also passes solids settling out through the opening.
+- No agitator: only the feed and discharge move the liquid; power, pumping and Njs are not reported.
+- Two draft tubes are concentric with the shaft; their diameters must differ by at least two grid cells
+  where their heights overlap.
 - Deflector ring: its height, width and slope are rounded to the grid, and its inner edge is one cell thick.
   In an axisymmetric model a stilling well must be centred on the shaft, where the flow the ring turns
   inward arrives; a real well near the wall would sit in the near-wall zone above the ring, whose upflow

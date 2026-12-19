@@ -4,14 +4,17 @@
   const C = window.CSTR, fmt = C.fmt, $ = (id) => document.getElementById(id);
 
   const TYPES = Object.entries(C.IMPELLERS).map(([k, v]) => [k, v.label]);
-  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount', 'draftTube', 'ringOn'];
+  const NUMERIC_SELECTS = ['res', 'impCount', 'outletCount', 'draftTube', 'draftTube2', 'ringOn'];
   // heights that sit at the liquid level follow it when the liquid height changes
-  const LEVEL_LINKED = ['baffleTop', 'out1H', 'out2H', 'dtTop'];
+  const LEVEL_LINKED = ['baffleTop', 'out1H', 'out2H', 'dtTop', 'dt2Top'];
   const GROUPS = [
     ['Tank', [
       ['tankD', 'Diameter T', 'm', 0.1, 20, 0.05],
       ['tankH', 'Liquid height H', 'm', 0.1, 40, 0.05],
-    ]],
+      ['bottomType', 'Bottom', 'select', [['flat', 'Flat bottom'], ['cone', 'Cone bottom']]],
+      ['coneAngle', 'Cone angle', '° from horizontal', 10, 80, 1],
+      ['coneOutD', 'Cone bottom opening', 'm', 0.01, 10, 0.01],
+    ], 'tank'],
     ['Baffles', [
       ['baffleN', 'Count', '', 0, 8, 1],
       ['baffleW', 'Width', '% T', 2, 20, 0.5],
@@ -25,6 +28,12 @@
       ['dtBot', 'Bottom height', 'm', 0, 40, 0.01],
       ['dtTop', 'Top height', 'm', 0, 40, 0.01],
     ], 'tube'],
+    ['Second draft tube', [
+      ['draftTube2', 'Second draft tube', 'select', [[0, 'None'], [1, 'Second draft tube, concentric']]],
+      ['dt2D', 'Diameter', 'm', 0.02, 20, 0.01],
+      ['dt2Bot', 'Bottom height', 'm', 0, 40, 0.01],
+      ['dt2Top', 'Top height', 'm', 0, 40, 0.01],
+    ], 'tube2'],
     ['Deflector ring', [
       ['ringOn', 'Deflector ring', 'select', [[0, 'None'], [1, 'Bevelled ring on the tank wall']]],
       ['ringH', 'Underside height', 'm', 0, 40, 0.01],
@@ -32,7 +41,7 @@
       ['ringAngle', 'Top slope', '°', 0, 75, 1],
     ], 'ring'],
     ['Agitator', [
-      ['impCount', 'Impellers on shaft', 'select', [[1, 'Single impeller'], [2, 'Dual impellers']]],
+      ['impCount', 'Impellers on shaft', 'select', [[0, 'No agitator'], [1, 'Single impeller'], [2, 'Dual impellers']]],
       ['speedMode', 'Speed setting', 'select', [['rpm', 'Shaft speed in rpm'], ['njs', 'Ratio to just-suspended speed (N/Njs)']]],
       ['rpm', 'Shaft speed', 'rpm', 1, 3000, 1],
       ['njsRatio', 'N / Njs', '× Njs', 0.1, 10, 0.05],
@@ -63,7 +72,9 @@
       ['flow', 'Flow rate', 'm³/h', 0, 1e5, 0.1],
       ['inletPos', 'Feed radius', '× R', 0, 1, 0.05],
       ['outletCount', 'Discharge points', 'select', [[1, 'One side outlet'], [2, 'Two side outlets']]],
+      ['out1Loc', 'Outlet 1 at', 'select', [['side', 'Side wall'], ['cone', 'Cone bottom']]],
       ['out1H', 'Outlet 1 height', 'm', 0, 40, 0.01],
+      ['out2Loc', 'Outlet 2 at', 'select', [['side', 'Side wall'], ['cone', 'Cone bottom']]],
       ['out2H', 'Outlet 2 height', 'm', 0, 40, 0.01],
       ['out1Frac', 'Outlet 1 share', '% of flow', 1, 99, 1],
     ], 'flow'],
@@ -101,16 +112,19 @@
     addHint('fs_flow', 'outHint', '');
     addHint('fs_baffles', 'bafHint', 'Heights from the tank floor. A top at the liquid level gives full-height baffles.');
     addHint('fs_agitator', 'speedHint', '');
+    addHint('fs_tank', 'coneHint', 'The cone runs from its bottom opening up to the tank wall at this angle. All heights are measured from the bottom of the cone.');
+    addHint('fs_tube2', 'tube2Hint', 'A second tube around the same axis, for example a stilling well outside a draft tube. Its diameter must differ from the first tube\'s.');
     addHint('fs_ring', 'ringHint', 'A solid ring on the tank wall. Its flat underside turns the upward wall flow inward. Its top slopes down toward the centre, and solids slide off it when the slope is steeper than their angle of repose.');
     addHint('fs_tube', 'tubeHint', 'A thin tube around the shaft, open at the bottom. Set its top at the liquid level to make a stilling well, or lower to leave a gap for the flow to turn.');
   }
   let prevH = null;
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncRing(); syncSolidsLabel(); syncSpeed(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncTube2(); syncRing(); syncSolidsLabel(); syncCone(); syncSpeed(); }
   // speed setting: show the input in use, and what it means in rpm and N/Njs for the current inputs
   function syncSpeed() {
-    const njs = $('p_speedMode').value === 'njs';
-    $('p_rpm').closest('.fld').hidden = njs;
+    const none = $('p_impCount').value === '0', njs = !none && $('p_speedMode').value === 'njs';
+    $('p_rpm').closest('.fld').hidden = njs || none;
     $('p_njsRatio').closest('.fld').hidden = !njs;
+    if (none) { $('speedHint').textContent = 'Without an agitator, only the feed and discharge move the liquid.'; $('speedHint').hidden = false; return; }
     let text = '';
     try {
       const g = C.derive(readForm()), Njs = g.js.Njs * 60;
@@ -124,6 +138,17 @@
     const on = $('p_ringOn').value === '1';
     for (const id of ['ringH', 'ringW', 'ringAngle']) $('p_' + id).closest('.fld').hidden = !on;
     $('ringHint').hidden = !on;
+  }
+  function syncCone() {
+    const cone = $('p_bottomType').value === 'cone';
+    for (const id of ['coneAngle', 'coneOutD']) $('p_' + id).closest('.fld').hidden = !cone;
+    $('coneHint').hidden = !cone;
+    syncOutlets();
+  }
+  function syncTube2() {
+    const on = $('p_draftTube2').value === '1';
+    for (const id of ['dt2D', 'dt2Bot', 'dt2Top']) $('p_' + id).closest('.fld').hidden = !on;
+    $('tube2Hint').hidden = !on;
   }
   function syncTube() {
     const on = $('p_draftTube').value === '1';
@@ -154,15 +179,24 @@
     $('p_wt').closest('.fld').querySelector('label').textContent = +$('p_flow').value > 0 ? 'Feed solids' : 'Solids loading';
   }
   function syncOutlets() {
-    const two = $('p_outletCount').value === '2', f1 = +$('p_out1Frac').value;
-    for (const id of ['out2H', 'out1Frac']) $('p_' + id).closest('.fld').hidden = !two;
+    const two = $('p_outletCount').value === '2', f1 = +$('p_out1Frac').value, cone = $('p_bottomType').value === 'cone';
+    for (const id of ['out2H', 'out1Frac', 'out2Loc']) $('p_' + id).closest('.fld').hidden = !two;
+    // the location choice only exists with a cone; a cone-bottom outlet has no height
+    $('p_out1Loc').closest('.fld').hidden = !cone;
+    $('p_out2Loc').closest('.fld').hidden = !cone || !two;
+    if (cone && $('p_out1Loc').value === 'cone') $('p_out1H').closest('.fld').hidden = true;
+    else $('p_out1H').closest('.fld').hidden = false;
+    if (cone && two && $('p_out2Loc').value === 'cone') $('p_out2H').closest('.fld').hidden = true;
     $('outHint').textContent = (two && isFinite(f1) ? `Outlet 2 takes the other ${Math.round(100 - f1)}% of the flow. ` : '')
       + 'Heights are to the outlet centre. A height equal to the liquid level is an overflow.';
   }
   function syncDual() {
-    const dual = $('p_impCount').value === '2';
+    const n = +$('p_impCount').value, dual = n === 2;
     $('fs_upper').hidden = !dual;
+    $('fs_lower').hidden = n === 0;
     $('fs_lower').querySelector('legend').textContent = dual ? 'Lower impeller' : 'Impeller';
+    $('p_speedMode').closest('.fld').hidden = n === 0;
+    syncSpeed();
   }
 
   // ---------- state
@@ -198,7 +232,10 @@
         const pr = C.tankProbe(cv, ev);
         if (!pr) return hideTip();
         const r = result, c = pr.c;
-        if (r.g.solid && r.g.solid[c]) return showTip(ev, `r ${fmt(pr.r)} m   z ${fmt(pr.z)} m\ndeflector ring`);
+        if (r.g.solid && r.g.solid[c]) {
+          const rg = r.g.ring, i = c % r.g.Nr, j = Math.floor(c / r.g.Nr);
+          return showTip(ev, `r ${fmt(pr.r)} m   z ${fmt(pr.z)} m\n${rg && i >= rg.iIn && j >= rg.jLo && j < rg.jTop ? 'deflector ring' : 'cone wall'}`);
+        }
         let t = `r ${fmt(pr.r)} m   z ${fmt(pr.z)} m\nradial ${fmt(r.hydro.uc[c], 2)}  axial ${fmt(r.hydro.wc[c], 2)}  swirl ${fmt(r.flow.v[c], 2)} m/s`;
         if (m.id === 'age' && r.rtd) t += `\nmean age ${fmtTime(r.rtd.age[c])} (${fmt(r.ageRel[c], 4)} τ)`;
         if (m.id === 'solids' && r.solids) t += `\nsolids ${fmt(r.solids.cv[c] * 100)} vol %  (${fmt(r.solRel[c])} × ${r.solids.refIsFeed ? 'feed' : 'loading'})`;
@@ -356,8 +393,14 @@
       else v += ' No solids reach the deflector ring\'s top, so it stays clear.';
       v += ` Just above the ring, near the wall, the upward flow is ${fmt(hy.ringUpAbove, 2)} m/s (${fmt(hy.ringUpBelow, 2)} m/s just below) and the solids are ${fmt(ri.wallAbove)} × the ${refName} concentration (${fmt(ri.wallBelow)} × just below).`;
     }
-    if (so && so.tube) v += ` Inside the ${g.dt.well ? 'stilling well' : 'draft tube'} the solids average ${fmt(so.tube.mean)} × the ${refName} concentration.`;
-    if (st.Njs > 0) v += ` The agitator runs at ${pct(st.ratio)} of the Zwietering just-suspended speed (${fmt(st.Njs * 60)} rpm).`;
+    if (so) so.tubes.forEach((t, k) => { v += ` Inside the ${g.tubes[k].well ? `${g.tubes.length > 1 ? g.tubes[k].name + ' (a stilling well)' : 'stilling well'}` : g.tubes[k].name} the solids average ${fmt(t.mean)} × the ${refName} concentration.`; });
+    if (g.cone) {
+      const cw = so && so.cone;
+      v += g.cone.slides ? ` The ${fmt(g.cone.angle)}° cone is steeper than the ${fmt(g.p.repose)}° angle of repose, so solids slide down it to the bottom.`
+        : ` The ${fmt(g.cone.angle)}° cone is shallower than the ${fmt(g.p.repose)}° angle of repose, so solids do not slide down it` + (cw ? (cw.depositFraction > 0.005 ? `, and the flow is too weak to keep them moving over ${fmt(cw.depositFraction * 100, 2)}% of the cone wall, where they build up.` : ', but the flow over it keeps it clear.') : '.');
+    }
+    if (g.noAgitator) v += ' There is no agitator, so only the feed and discharge flows keep solids moving.';
+    if (st.Njs > 0 && !g.noAgitator) v += ` The agitator runs at ${pct(st.ratio)} of the Zwietering just-suspended speed (${fmt(st.Njs * 60)} rpm).`;
     $('solVerdict').innerHTML = v;
     $('chS').closest('figure').hidden = !so;
     if (so) {
@@ -377,7 +420,7 @@
       [cont ? 'Feed solids' : 'Solids loading', fmt(st.cv * 100) + ' vol %'],
       [cont ? 'Feed slurry density' : 'Slurry density', fmt(st.rhoSlurry) + ' kg/m³'],
       ['Zwietering constant S (estimated)', fmt(st.S)],
-      [`Just-suspended speed N<sub>js</sub> (at ${refName} concentration${g.dt ? ', open-tank correlation' : ''})`, st.Njs > 0 ? fmt(st.Njs * 60) + ' rpm' : '–'],
+      [`Just-suspended speed N<sub>js</sub> (at ${refName} concentration${g.cone ? ', flat-bottom correlation' : ''}${g.tubes.length ? ', open-tank correlation' : ''})`, st.Njs > 0 && !g.noAgitator ? fmt(st.Njs * 60) + ' rpm' : '–'],
       ['N / N<sub>js</sub>', st.Njs > 0 ? fmt(st.ratio) : '–'],
       ['Time to settle if the agitator stops', fmtTime(st.settleTime)],
     ];
@@ -412,7 +455,12 @@
           ['Deflector ring: top surface', ri.deposit ? `deposit of about ${fmt(ri.depositKg)} kg` : rg.slides ? 'clear: solids slide off' : ri.scoured ? 'clear: the flow lifts solids off' : 'clear: no solids reach it'],
         );
       }
-      if (so.tube) ss.push([`Solids inside the ${g.dt.well ? 'stilling well' : 'draft tube'}`, `${fmt(so.tube.mean)} × ${refName}`]);
+      if (so.cone) ss.push(
+        ['Cone wall: angle / angle of repose', `${fmt(g.cone.angle)}° / ${fmt(g.p.repose)}° (${so.cone.slides ? 'solids slide down' : 'solids do not slide'})`],
+        ['Cone wall: lowest friction velocity / needed to lift solids', `${fmt(so.cone.uStarMin, 2)} / ${fmt(so.cone.uStarCrit, 2)} m/s`],
+        ['Cone wall: area where solids build up', so.cone.slides ? 'none: solids slide off' : pct(so.cone.depositFraction, 2)],
+      );
+      so.tubes.forEach((t, k) => ss.push([`Solids inside the ${g.tubes[k].name}${g.tubes[k].well ? ' (stilling well)' : ''}`, `${fmt(t.mean)} × ${refName}`]));
       html += '<thead><tr><th>Long-term steady state</th><th class="n"></th></tr></thead><tbody>' + ss.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
     }
     $('tblSol').innerHTML = html;
@@ -420,22 +468,28 @@
 
   function renderKpis(r) {
     const g = r.g, hy = r.hydro, sus = r.suspension, ims = hy.impellers;
-    const pumpNote = g.dual
+    const pumpNote = g.noAgitator ? 'no agitator' : g.dual
       ? `sum of both · N<sub>q</sub> ${ims.map((m) => fmt(m.Nq)).join(' / ')} (lower / upper)`
       : `N<sub>q</sub> ${fmt(hy.Nq)} (typical ${ims[0].typNq})`;
+    // net flow through each draft tube, or a note when there is none
+    const tubeNote = g.tubes.map((t, k) => {
+      const q = hy.tubeFlows[k], name = t.well ? (g.tubes.length > 1 ? t.name + ' (stilling well)' : 'stilling well') : t.name;
+      return Math.abs(q) < 1e-6 * Math.max(hy.Qimp, g.Q, 1e-9) ? `${name}: no net flow` : `${name} carries ${fmt(Math.abs(q) * 3600)} m³/h ${q < 0 ? 'down' : 'up'}`;
+    }).join('; ');
     const tiles = [
-      ['Reynolds number', fmt(g.Re), `${hy.regime}, ${fmt(g.rpm)} rpm${g.speedFromNjs ? ` (${fmt(g.p.njsRatio)} × Njs)` : ''}, tip speed ${fmt(g.tip)} m/s`],
-      ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', `N<sub>p</sub> ${g.dual ? 'total ' : ''}${fmt(hy.Np)} (typical ${fmt(hy.typNp, 2)}) · ${fmt(hy.pv)} W/m³`],
-      ['Impeller pumping', fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', pumpNote],
-      ['Circulation time', fmtTime(hy.tCirc), g.dt ? (Math.abs(hy.Qdt) < 1e-6 * Math.max(hy.Qimp, 1e-9) ? `${g.dt.well ? 'stilling well' : 'draft tube'}: no net flow through it` : `${g.dt.well ? 'stilling well' : 'draft tube'} carries ${fmt(Math.abs(hy.Qdt) * 3600)} m³/h ${hy.Qdt < 0 ? 'down' : 'up'}`) : hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`],
+      g.noAgitator ? ['Agitator', 'None', 'the feed and discharge are the only flows'] : ['Reynolds number', fmt(g.Re), `${hy.regime}, ${fmt(g.rpm)} rpm${g.speedFromNjs ? ` (${fmt(g.p.njsRatio)} × Njs)` : ''}, tip speed ${fmt(g.tip)} m/s`],
+      ['Shaft power', hy.power >= 1000 ? fmt(hy.power / 1000) + ' <small>kW</small>' : fmt(hy.power) + ' <small>W</small>', g.noAgitator ? 'no agitator' : `N<sub>p</sub> ${g.dual ? 'total ' : ''}${fmt(hy.Np)} (typical ${fmt(hy.typNp, 2)}) · ${fmt(hy.pv)} W/m³`],
+      ['Impeller pumping', g.noAgitator ? '–' : fmt(hy.Qimp * 3600) + ' <small>m³/h</small>', pumpNote],
+      ['Circulation time', fmtTime(hy.tCirc), tubeNote || (hy.blendValid ? `95% blend ≈ ${fmtTime(hy.blend95)} (Grenville${g.dual ? ', approx.' : ''})` : `peak speed ${fmt(hy.speedMax)} m/s`)],
       ['Residence time τ', g.Q > 0 ? fmtTime(g.tau) : 'Batch', g.Q > 0 ? `V ${fmt(g.V)} m³ · ${fmt(g.tau / hy.tCirc, 2)} turnovers` : `V ${fmt(g.V)} m³`],
-      ['Solids', `<span class="pill ${sus.level}">${r.settling.Njs > 0 ? 'N/N<sub>js</sub> ' + fmt(r.settling.ratio) : sus.level === 'none' ? 'None' : 'OK'}</span>`, sus.label],
+      ['Solids', `<span class="pill ${sus.level}">${r.settling.Njs > 0 && !g.noAgitator ? 'N/N<sub>js</sub> ' + fmt(r.settling.ratio) : sus.level === 'none' ? 'None' : sus.level === 'good' ? 'OK' : 'Check'}</span>`, sus.label],
     ];
     $('kpis').innerHTML = tiles.map((t) => `<div class="kpi"><span class="k">${t[0]}</span><span class="v">${t[1]}</span><span class="s">${t[2]}</span></div>`).join('');
   }
 
   function renderImpellers(r) {
     const ims = r.hydro.impellers, pw = (w) => (w >= 1000 ? fmt(w / 1000) + ' kW' : fmt(w) + ' W');
+    if (!ims.length) { $('tblImp').innerHTML = '<tbody><tr><td>No agitator: the feed and discharge are the only flows.</td></tr></tbody>'; return; }
     const rows = ims.map((m) => `<tr><td>${m.label}</td><td>${m.typeLabel}</td><td class="n">${fmt(m.D)} m</td><td class="n">${fmt(m.C)} m</td><td class="n">${pw(m.power)}</td><td class="n">${fmt(m.Np)} <span class="muted">(${m.typNp})</span></td><td class="n">${fmt(m.Qimp * 3600)} m³/h</td><td class="n">${fmt(m.Nq)} <span class="muted">(${m.typNq})</span></td></tr>`);
     if (ims.length > 1) {
       const hy = r.hydro;
@@ -465,7 +519,7 @@
   }
   function solvedText(r) {
     const g = r.g;
-    return `Solved in ${fmt(r.wallSeconds, 2)} s · ${fmt(g.rpm)} rpm${g.speedFromNjs ? ` (N/Njs ${fmt(g.p.njsRatio)})` : ''} · grid ${g.Nr} × ${g.Nz} · ${r.flow.steps.toLocaleString('en-US')} time steps · `
+    return `Solved in ${fmt(r.wallSeconds, 2)} s · ${g.noAgitator ? 'no agitator' : `${fmt(g.rpm)} rpm${g.speedFromNjs ? ` (N/Njs ${fmt(g.p.njsRatio)})` : ''}`} · grid ${g.Nr} × ${g.Nz} · ${r.flow.steps.toLocaleString('en-US')} time steps · `
       + (r.flow.converged ? (r.flow.unsteady ? 'flow statistically steady (oscillating loops, time-averaged)' : 'flow converged') : '<span class="err">flow still drifting at the time limit; results are a time average</span>');
   }
   async function run() {
@@ -676,6 +730,13 @@
   $('p_impCount').addEventListener('change', () => { syncDual(); markStale(); });
   for (const id of ['outletCount', 'out1Frac']) $('p_' + id).addEventListener('input', syncOutlets);
   $('p_draftTube').addEventListener('change', () => { syncTube(); markStale(); });
+  $('p_draftTube2').addEventListener('change', () => { syncTube2(); markStale(); });
+  $('p_bottomType').addEventListener('change', () => {
+    // a low side outlet would sit in the cone: move it to the cone's bottom opening
+    if ($('p_bottomType').value === 'cone' && $('p_out1Loc').value === 'side' && +$('p_out1H').value < 0.5 * +$('p_tankH').value) $('p_out1Loc').value = 'cone';
+    syncCone(); markStale();
+  });
+  for (const id of ['out1Loc', 'out2Loc']) $('p_' + id).addEventListener('change', syncOutlets);
   $('p_ringOn').addEventListener('change', () => { syncRing(); markStale(); });
   $('p_flow').addEventListener('input', syncSolidsLabel);
   $('p_tankH').addEventListener('change', () => {
