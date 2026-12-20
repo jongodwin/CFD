@@ -12,7 +12,7 @@
       ['tankD', 'Diameter T', 'm', 0.1, 20, 0.05],
       ['tankH', 'Liquid height H', 'm', 0.1, 40, 0.05],
       ['bottomType', 'Bottom', 'select', [['flat', 'Flat bottom'], ['cone', 'Cone bottom']]],
-      ['coneAngle', 'Cone angle', '° from horizontal', 10, 80, 1],
+      ['coneAngle', 'Cone angle from horizontal', '°', 10, 80, 1],
       ['coneOutD', 'Cone bottom opening', 'm', 0.01, 10, 0.01],
     ], 'tank'],
     ['Baffles', [
@@ -76,7 +76,7 @@
       ['out1H', 'Outlet 1 height', 'm', 0, 40, 0.01],
       ['out2Loc', 'Outlet 2 at', 'select', [['side', 'Side wall'], ['cone', 'Cone bottom']]],
       ['out2H', 'Outlet 2 height', 'm', 0, 40, 0.01],
-      ['out1Frac', 'Outlet 1 share', '% of flow', 1, 99, 1],
+      ['out1Frac', 'Outlet 1 share of flow', '%', 1, 99, 1],
     ], 'flow'],
     ['Solids (inferred settling)', [
       ['dp', 'Particle size', 'µm', 1, 20000, 1],
