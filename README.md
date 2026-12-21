@@ -85,7 +85,7 @@ node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'
 | Impeller(s) | for each impeller: type, diameter, height above the bottom, blade count, blade width, blade angle, pumping direction |
 | Fluid | viscosity, density |
 | Through-flow | flow rate, feed radius, one or two outlets, each on the side wall at a set height (equal to the liquid level for an overflow) or, with a cone, at the cone's bottom opening; share of the flow through each |
-| Solids | particle size, particle density, feed solids concentration (the tank loading when there is no through-flow) |
+| Solids | one particle size, or a distribution of up to five sizes with mass shares; particle density; feed solids concentration (the tank loading when there is no through-flow); angle of repose |
 | Numerics | grid resolution |
 
 ## Outputs
@@ -99,7 +99,9 @@ node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'
 - **Solids (long-term steady state)**: terminal and hindered settling velocity, Zwietering just-suspended speed
   and N/Njs; steady tank inventory and solids residence time, settled-bed volume and depth, axial concentration
   profile, cloud height, uniformity, and each outlet's concentration and share of the solids, with the
-  solids out / solids in balance as a check.
+  solids out / solids in balance as a check. With a size distribution: each size's settling velocity,
+  hold-up, profile and split between the outlets, the partition curve (actual and corrected for the water
+  split), the cut sizes d50 and d50c, and the imperfection.
 
 ## Model
 
@@ -112,6 +114,7 @@ node test/smoke.js '{"ringOn": 1, "ringH": 0.45, "ringW": 0.1, "ringAngle": 45}'
 | Draft tube | Thin impermeable cylinder. Zero flow through the wall is enforced exactly with a capacitance-matrix correction to the direct pressure solve; both faces have wall-function friction, and the RTD and solids transport do not cross it. |
 | RTD and mean age (`js/analysis.js`) | Tracer step transported on the frozen mean flow (upwind finite volume, L-stable SDIRK2, banded direct solver). Mean age from a steady solve. |
 | Solids | Not tracked as particles. Schiller–Naumann terminal velocity, Richardson–Zaki hindered settling, and a drift-flux balance (settling against turbulent dispersion and liquid transport). With through-flow the feed concentration is fixed and the steady state is found by implicit pseudo-time stepping until the inventory stops changing, so the discharge carries exactly the feed solids; settling shuts off as cells approach packing, which builds a bed. Zwietering correlation for the just-suspended speed. |
+| Size distribution | One drift-flux field per size class, each settling at its own velocity, hindered by the total concentration (Richardson–Zaki with that class's exponent) and stopped by packing of the total. The steady state needs every class to balance. Partition P = share of a size leaving through the coarse outlet; corrected Pc = (P − Rf)/(1 − Rf), with Rf that outlet's water split; cut sizes interpolated in log size. |
 
 ### Limits
 

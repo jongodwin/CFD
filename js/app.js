@@ -79,11 +79,13 @@
       ['out1Frac', 'Outlet 1 share of flow', '%', 1, 99, 1],
     ], 'flow'],
     ['Solids (inferred settling)', [
+      ['psdMode', 'Particle sizes', 'select', [['single', 'Single size'], ['dist', 'Size distribution (up to 5 sizes)']]],
       ['dp', 'Particle size', 'µm', 1, 20000, 1],
+      ...[1, 2, 3, 4, 5].flatMap((k) => [['psd' + k + 'd', 'Size ' + k, 'µm', 0, 20000, 1], ['psd' + k + 'w', 'Size ' + k + ' share', '%', 0, 100, 1]]),
       ['rhoS', 'Particle density', 'kg/m³', 500, 20000, 10],
       ['wt', 'Feed solids', 'wt %', 0, 60, 0.5],
       ['repose', 'Angle of repose', '°', 10, 60, 1],
-    ]],
+    ], 'solids'],
     ['Numerics', [
       ['res', 'Grid', 'select', [[28, 'Fast (28 radial cells)'], [40, 'Standard (40)'], [56, 'Fine (56, slow)']]],
     ]],
@@ -112,13 +114,14 @@
     addHint('fs_flow', 'outHint', '');
     addHint('fs_baffles', 'bafHint', 'Heights from the tank floor. A top at the liquid level gives full-height baffles.');
     addHint('fs_agitator', 'speedHint', '');
+    addHint('fs_solids', 'psdHint', 'Shares are mass % of the feed solids and are scaled to total 100%. A size with a zero share is left out.');
     addHint('fs_tank', 'coneHint', 'The cone runs from its bottom opening up to the tank wall at this angle. All heights are measured from the bottom of the cone.');
     addHint('fs_tube2', 'tube2Hint', 'A second tube around the same axis, for example a stilling well outside a draft tube. Its diameter must differ from the first tube\'s.');
     addHint('fs_ring', 'ringHint', 'A solid ring on the tank wall. Its flat underside turns the upward wall flow inward. Its top slopes down toward the centre, and solids slide off it when the slope is steeper than their angle of repose.');
     addHint('fs_tube', 'tubeHint', 'A thin tube around the shaft, open at the bottom. Set its top at the liquid level to make a stilling well, or lower to leave a gap for the flow to turn.');
   }
   let prevH = null;
-  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncTube2(); syncRing(); syncSolidsLabel(); syncCone(); syncSpeed(); }
+  function setForm(p) { for (const f of FIELDS) $('p_' + f.id).value = p[f.id]; prevH = +p.tankH; syncAngle(); syncDual(); syncOutlets(); syncTube(); syncTube2(); syncRing(); syncSolidsLabel(); syncCone(); syncPsd(); syncSpeed(); }
   // speed setting: show the input in use, and what it means in rpm and N/Njs for the current inputs
   function syncSpeed() {
     const none = $('p_impCount').value === '0', njs = !none && $('p_speedMode').value === 'njs';
@@ -138,6 +141,12 @@
     const on = $('p_ringOn').value === '1';
     for (const id of ['ringH', 'ringW', 'ringAngle']) $('p_' + id).closest('.fld').hidden = !on;
     $('ringHint').hidden = !on;
+  }
+  function syncPsd() {
+    const dist = $('p_psdMode').value === 'dist';
+    $('p_dp').closest('.fld').hidden = dist;
+    for (let k = 1; k <= 5; k++) for (const x of ['d', 'w']) $('p_psd' + k + x).closest('.fld').hidden = !dist;
+    $('psdHint').hidden = !dist;
   }
   function syncCone() {
     const cone = $('p_bottomType').value === 'cone';
@@ -408,21 +417,35 @@
       for (let j = 0; j < g.Nz; j++) { zs.push((j + 0.5) / g.Nz); cs.push(so.profile[j]); }
       const peak = Math.max(...cs) * 1.08;
       const xMax = so.bedFraction > 0.001 ? Math.max(1.5, Math.min(peak, (so.cPack / so.cRef) * 1.05)) : Math.max(1.5, Math.min(6, peak));
-      $('legS').innerHTML = `<span><i></i>Radially averaged solids</span><span><i class="ref"></i>${cont ? 'Feed concentration' : 'Uniform suspension'}</span>`;
-      chart('chS', { series: [{ x: [1, 1], y: [0, 1], color: REF, dash: [5, 4], width: 1.5, label: 'Ref' }, { x: cs, y: zs, color: S1, label: 'Solids' }], xMin: 0, xMax, yMin: 0, yMax: 1, xLabel: `concentration / ${refName} concentration`, yLabel: 'height z / H', height: 300, probe: 'y' },
-        (h) => `z/H ${fmt(h.yv, 2)}  (${fmt(h.yv * g.H)} m)\n` + h.pts.filter((p) => p.label === 'Solids').map((p) => `${fmt(p.x)} × ${refName}  (${fmt(p.x * so.cRef * 100)} vol %)`).join('\n'));
+      const refText = cont ? 'Feed concentration' : 'Uniform suspension';
+      if (st.psd) {
+        // one profile per size, each relative to that size's own feed concentration
+        const series = so.sizes.map((z, k) => ({ x: Array.from(z.profile), y: zs, color: SIZE_COLORS[k], width: 1.75, label: `${fmt(z.d * 1e6)} µm` }));
+        const peakK = Math.max(...series.flatMap((s) => s.x)) * 1.08;
+        $('legS').innerHTML = so.sizes.map((z, k) => `<span><i class="${SIZE_CLASS[k]}"></i>${fmt(z.d * 1e6)} µm</span>`).join('') + `<span><i class="ref"></i>${refText}</span>`;
+        chart('chS', { series: [{ x: [1, 1], y: [0, 1], color: REF, dash: [5, 4], width: 1.5, label: 'Ref' }, ...series], xMin: 0, xMax: Math.max(1.5, Math.min(6, peakK)), yMin: 0, yMax: 1, xLabel: `concentration / ${refName} concentration of that size`, yLabel: 'height z / H', height: 300, probe: 'y' },
+          (h) => `z/H ${fmt(h.yv, 2)}  (${fmt(h.yv * g.H)} m)\n` + h.pts.filter((p) => p.label !== 'Ref').map((p) => `${p.label.padEnd(9)}${fmt(p.x)} × ${refName}`).join('\n'));
+      } else {
+        $('legS').innerHTML = `<span><i></i>Radially averaged solids</span><span><i class="ref"></i>${refText}</span>`;
+        chart('chS', { series: [{ x: [1, 1], y: [0, 1], color: REF, dash: [5, 4], width: 1.5, label: 'Ref' }, { x: cs, y: zs, color: S1, label: 'Solids' }], xMin: 0, xMax, yMin: 0, yMax: 1, xLabel: `concentration / ${refName} concentration`, yLabel: 'height z / H', height: 300, probe: 'y' },
+          (h) => `z/H ${fmt(h.yv, 2)}  (${fmt(h.yv * g.H)} m)\n` + h.pts.filter((p) => p.label === 'Solids').map((p) => `${fmt(p.x)} × ${refName}  (${fmt(p.x * so.cRef * 100)} vol %)`).join('\n'));
+      }
     }
+    // with a size distribution, give the range from the finest to the coarsest size
+    const cls = st.classes, fineC = cls[0], coarseC = cls[cls.length - 1];
+    const range = (fn, k) => (st.psd ? `${fmt(fn(fineC) * k)}–${fmt(fn(coarseC) * k)}` : fmt(fn(coarseC) * k));
     const rows = [
-      ['Terminal settling velocity (single particle)', fmt(st.vt * 1000) + ' mm/s'],
-      ['Particle Reynolds number', fmt(st.ReP)],
-      [`Hindered settling velocity at ${refName} concentration`, fmt(st.vHind * 1000) + ' mm/s'],
-      ['Richardson–Zaki exponent', fmt(st.nRZ)],
+      ...(st.psd ? [['Particle sizes', `${fmt(fineC.d * 1e6)}–${fmt(coarseC.d * 1e6)} µm, mass-mean ${fmt(st.dMean * 1e6)} µm`]] : []),
+      ['Terminal settling velocity (single particle)', range((c) => c.vt, 1000) + ' mm/s'],
+      ['Particle Reynolds number', range((c) => c.ReP, 1)],
+      [`Hindered settling velocity at ${refName} concentration`, range((c) => c.vHind, 1000) + ' mm/s'],
+      ['Richardson–Zaki exponent', range((c) => c.nRZ, 1)],
       [cont ? 'Feed solids' : 'Solids loading', fmt(st.cv * 100) + ' vol %'],
       [cont ? 'Feed slurry density' : 'Slurry density', fmt(st.rhoSlurry) + ' kg/m³'],
       ['Zwietering constant S (estimated)', fmt(st.S)],
-      [`Just-suspended speed N<sub>js</sub> (at ${refName} concentration${g.cone ? ', flat-bottom correlation' : ''}${g.tubes.length ? ', open-tank correlation' : ''})`, st.Njs > 0 && !g.noAgitator ? fmt(st.Njs * 60) + ' rpm' : '–'],
+      [`Just-suspended speed N<sub>js</sub> (at ${refName} concentration${st.psd ? ', mass-mean size' : ''}${g.cone ? ', flat-bottom correlation' : ''}${g.tubes.length ? ', open-tank correlation' : ''})`, st.Njs > 0 && !g.noAgitator ? fmt(st.Njs * 60) + ' rpm' : '–'],
       ['N / N<sub>js</sub>', st.Njs > 0 ? fmt(st.ratio) : '–'],
-      ['Time to settle if the agitator stops', fmtTime(st.settleTime)],
+      [st.psd ? 'Time to settle if the agitator stops (finest size)' : 'Time to settle if the agitator stops', fmtTime(st.settleTime)],
     ];
     const head = '<thead><tr><th>Settling metric</th><th class="n">Value</th></tr></thead>';
     let html = head + '<tbody>' + rows.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
@@ -464,7 +487,44 @@
       html += '<thead><tr><th>Long-term steady state</th><th class="n"></th></tr></thead><tbody>' + ss.map((x) => `<tr><td>${x[0]}</td><td class="n">${x[1]}</td></tr>`).join('') + '</tbody>';
     }
     $('tblSol').innerHTML = html;
+    renderPsd(r);
   }
+
+  // ---------- size classification: partition curve and per-size table
+  const SIZE_COLORS = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5'], SIZE_CLASS = ['', 's2', 's3', 's4', 's5'];
+  function renderPsd(r) {
+    const st = r.settling, so = r.solids, g = r.g;
+    const show = !!so && st.psd;
+    $('psdBlock').hidden = !show;
+    if (!show) return;
+    const pa = so.partition, um = (d) => `${fmt(d * 1e6)} µm`, pct = (x) => (isFinite(x) ? fmt(x * 100, 3) + '%' : '–');
+    $('figPart').hidden = !pa;
+    let v;
+    if (pa) {
+      const n = pa.P.length, o = pa.outlet;
+      v = `${o.label} takes ${pct(pa.P[n - 1])} of the ${um(pa.sizes[n - 1])} solids and ${pct(pa.P[0])} of the ${um(pa.sizes[0])} solids, against ${pct(pa.Rf)} of the liquid. `;
+      v += pa.d50c ? `The corrected cut size d50c is ${um(pa.d50c)}` : pa.Pc.every((x) => x < 0.5) ? 'The corrected cut size is coarser than the largest size' : 'The corrected cut size is finer than the smallest size';
+      v += pa.imperfection != null ? `, with an imperfection of ${fmt(pa.imperfection, 2)}.` : '.';
+      v += pa.d50 ? ` The uncorrected d50 is ${um(pa.d50)}.` : pa.below ? ` The uncorrected curve stays above 50% at every size because the outlet takes ${pct(pa.Rf)} of the liquid, so its d50 is finer than the smallest size.` : pa.above ? ' The uncorrected curve stays below 50% at every size.' : '';
+      // chart: partition, corrected partition, water split
+      const xs = pa.sizes.map((d) => d * 1e6), lo = Math.min(...xs) / 1.5, hi = Math.max(...xs) * 1.5;
+      $('legP').innerHTML = `<span><i></i>To ${escapeHtml(o.name)}</span><span><i class="s2"></i>Corrected</span><span><i class="ref"></i>Water split, ${pct(pa.Rf)}</span>`;
+      chart('chP', { series: [
+        { x: [lo, hi], y: [pa.Rf * 100, pa.Rf * 100], color: REF, dash: [5, 4], width: 1.5, label: 'Water split' },
+        { x: xs, y: pa.Pc.map((x) => x * 100), color: '--series-2', width: 1.75, markers: true, label: 'Corrected' },
+        { x: xs, y: pa.P.map((x) => x * 100), color: S1, markers: true, label: 'Partition' },
+      ], xLog: true, xMin: lo, xMax: hi, yMin: 0, yMax: 100, xLabel: 'particle size (µm)', yLabel: `% to ${o.name}`, height: 270, xFmt: (x) => fmt(x, 2) },
+      (h) => `${fmt(h.xv, 3)} µm\n` + h.pts.map((p) => `${p.label.padEnd(12)}${fmt(p.y, 3)}%`).join('\n'));
+    } else v = g.outlets.length === 1 ? 'With one outlet every size leaves through it; the table shows how much of each size the tank holds up.' : 'With no through-flow there is no partition; the table shows how much of each size the tank holds.';
+    $('psdVerdict').textContent = v;
+    // table: one row per size
+    const outs = g.Q > 0 ? g.outlets : [];
+    const prod = outs.map((o, q) => { const tot = so.sizes.reduce((a, z) => a + z.w * z.outlets[q].share, 0); return so.sizes.map((z) => (tot > 0 ? (z.w * z.outlets[q].share) / tot : NaN)); });
+    const head = ['Size', 'Feed, % mass', 'Settling, mm/s', 'Held in tank, × feed', ...outs.map((o) => `To ${o.name}`), ...outs.map((o) => `${o.name} product, % mass`), ...(pa ? ['Corrected partition'] : [])];
+    const rows = so.sizes.map((z, k) => [um(z.d), fmt(z.w * 100, 3), fmt(z.vt * 1000, 3), fmt(z.accumulation, 3), ...outs.map((o, q) => pct(z.outlets[q].share)), ...prod.map((pq) => pct(pq[k])), ...(pa ? [pct(pa.Pc[k])] : [])]);
+    $('tblPsd').innerHTML = '<thead><tr>' + head.map((h, q) => `<th${q ? ' class="n"' : ''}>${h}</th>`).join('') + '</tr></thead><tbody>' + rows.map((row) => '<tr>' + row.map((c, q) => `<td${q ? ' class="n"' : ''}>${c}</td>`).join('') + '</tr>').join('') + '</tbody>';
+  }
+  const escapeHtml = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
   function renderKpis(r) {
     const g = r.g, hy = r.hydro, sus = r.suspension, ims = hy.impellers;
@@ -731,6 +791,7 @@
   for (const id of ['outletCount', 'out1Frac']) $('p_' + id).addEventListener('input', syncOutlets);
   $('p_draftTube').addEventListener('change', () => { syncTube(); markStale(); });
   $('p_draftTube2').addEventListener('change', () => { syncTube2(); markStale(); });
+  $('p_psdMode').addEventListener('change', () => { syncPsd(); markStale(); });
   $('p_bottomType').addEventListener('change', () => {
     // a low side outlet would sit in the cone: move it to the cone's bottom opening
     if ($('p_bottomType').value === 'cone' && $('p_out1Loc').value === 'side' && +$('p_out1H').value < 0.5 * +$('p_tankH').value) $('p_out1Loc').value = 'cone';

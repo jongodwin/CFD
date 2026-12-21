@@ -32,17 +32,19 @@
     mu: 1.0, rho: 1000,
     flow: 2.0, inletPos: 0.7, outletCount: 2, out1H: 0.1, out2H: 1.0, out1Frac: 50,
     dp: 150, rhoS: 2650, wt: 10, repose: 35,
+    psdMode: 'single', psd1d: 45, psd1w: 10, psd2d: 75, psd2w: 20, psd3d: 150, psd3w: 35, psd4d: 300, psd4w: 25, psd5d: 600, psd5w: 10,
     bottomType: 'flat', coneAngle: 45, coneOutD: 0.1, out1Loc: 'side', out2Loc: 'side',
     draftTube2: 0, dt2D: 0.7, dt2Bot: 0.15, dt2Top: 0.9,
     res: 40,
   };
 
   /**
-   * Zwietering just-suspended speed for the lower impeller, at the feed (or loading) concentration.
+   * Zwietering just-suspended speed for the lower impeller, at the feed (or loading) concentration and the
+   * mass-mean particle size.
    * Needs g.p, g.T, g.D, g.C, g.imp, g.rho and g.nu. Njs is in rev/s; 0 when nothing settles.
    */
   CSTR.justSuspended = function (g) {
-    const p = g.p, d = p.dp * 1e-6, dRho = p.rhoS - g.rho, x = Math.min(0.7, Math.max(0, p.wt / 100));
+    const p = g.p, d = g.dMean || p.dp * 1e-6, dRho = p.rhoS - g.rho, x = Math.min(0.7, Math.max(0, p.wt / 100));
     const X = (100 * x) / Math.max(1 - x, 1e-9);
     if (!g.imp) return { S: NaN, Njs: 0 };
     const S = g.imp.s0 * Math.pow(g.T / g.D / 3, g.imp.sExp) * Math.exp(2.2 * (g.C / g.T - 0.25));
@@ -109,6 +111,21 @@
     g.mu = p.mu * 1e-3;
     if (!(g.rho > 0 && g.mu > 0)) throw new Error('Fluid density and viscosity must be positive.');
     g.nu = g.mu / g.rho;
+    // particle sizes: one size, or up to five size classes with mass shares of the feed solids (finest first)
+    if (p.psdMode === 'dist') {
+      const byD = new Map();
+      for (let k = 1; k <= 5; k++) {
+        const d = p['psd' + k + 'd'], w = p['psd' + k + 'w'];
+        if (d > 0 && w > 0) byD.set(d, (byD.get(d) || 0) + w);
+      }
+      if (!byD.size) throw new Error('Give at least one particle size with a mass share above zero.');
+      const tot = [...byD.values()].reduce((a, b) => a + b, 0);
+      g.psd = [...byD.entries()].sort((a, b) => a[0] - b[0]).map(([d, w]) => ({ d: d * 1e-6, w: w / tot }));
+    } else {
+      if (!(p.dp > 0)) throw new Error('The particle size must be greater than zero.');
+      g.psd = [{ d: p.dp * 1e-6, w: 1 }];
+    }
+    g.dMean = g.psd.reduce((a, z) => a + z.w * z.d, 0);
     g.js = CSTR.justSuspended(g);
     g.speedFromNjs = !g.noAgitator && p.speedMode === 'njs';
     if (g.noAgitator) g.N = 0;

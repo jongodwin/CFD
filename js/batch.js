@@ -43,7 +43,10 @@
     ['out1H', 'Outlet 1 height (m)'],
     ['out2Loc', 'Outlet 2 location (side/cone)', { choices: [['side', 'side'], ['cone', 'cone']], parse: (v) => (v.startsWith('side') ? 'side' : v.startsWith('cone') || v === 'bottom' ? 'cone' : undefined) }],
     ['out2H', 'Outlet 2 height (m)'], ['out1Frac', 'Outlet 1 share of flow (%)'],
-    ['dp', 'Particle size (um)'], ['rhoS', 'Particle density (kg/m3)'], ['wt', 'Feed solids (wt %)'], ['repose', 'Angle of repose (deg)'],
+    ['psdMode', 'Particle sizes (single/distribution)', { choices: [['single', 'single'], ['dist', 'distribution']], parse: (v) => (v.startsWith('single') || v === '1' ? 'single' : v.startsWith('dist') || v === 'psd' ? 'dist' : undefined) }],
+    ['dp', 'Particle size (um)'],
+    ...[1, 2, 3, 4, 5].flatMap((k) => [['psd' + k + 'd', `Size ${k} (um)`], ['psd' + k + 'w', `Size ${k} share (% mass)`]]),
+    ['rhoS', 'Particle density (kg/m3)'], ['wt', 'Feed solids (wt %)'], ['repose', 'Angle of repose (deg)'],
     ['res', 'Grid (28, 40 or 56)', { choices: [[28, '28'], [40, '40'], [56, '56']], parse: (v) => ({ 28: 28, 40: 40, 56: 56, fast: 28, standard: 40, fine: 56 }[v]) }],
   ].map(([key, header, extra]) => Object.assign({ key, header }, extra || {}));
   const RUN_HEADER = 'Run';
@@ -85,6 +88,12 @@
     ['Ring: solids near wall below (x feed)', (r) => (r.solids && r.solids.ring ? sig(r.solids.ring.wallBelow) : '')], ['Ring: solids near wall above (x feed)', (r) => (r.solids && r.solids.ring ? sig(r.solids.ring.wallAbove) : '')],
     ['Ring: top surface', (r) => (r.solids && r.solids.ring ? (r.solids.ring.deposit ? 'deposit' : 'clear') : '')], ['Ring: top deposit (kg)', (r) => (r.solids && r.solids.ring ? sig(r.solids.ring.depositKg) : '')],
     ['Solids inside draft tube or well (x feed)', (r) => (r.solids && r.solids.tube ? sig(r.solids.tube.mean) : '')],
+    ['Coarse outlet', (r) => (r.solids && r.solids.partition ? r.solids.partition.outlet.name : '')],
+    ['Water split to coarse outlet (%)', (r) => (r.solids && r.solids.partition ? sig(r.solids.partition.Rf * 100) : '')],
+    ['Cut size d50 (um)', (r) => (r.solids && r.solids.partition && r.solids.partition.d50 ? sig(r.solids.partition.d50 * 1e6) : '')],
+    ['Corrected cut size d50c (um)', (r) => (r.solids && r.solids.partition && r.solids.partition.d50c ? sig(r.solids.partition.d50c * 1e6) : '')],
+    ['Imperfection', (r) => (r.solids && r.solids.partition && r.solids.partition.imperfection != null ? sig(r.solids.partition.imperfection, 3) : '')],
+    ...[0, 1, 2, 3, 4].map((k) => [`Size ${k + 1} to outlet 1 (%)`, (r) => (r.solids && r.solids.sizes && r.solids.sizes.length > 1 && r.solids.sizes[k] && r.g.outlets.length ? sig(r.solids.sizes[k].outlets[0].share * 100) : '')]),
     ['Cone wall area with solids building up (%)', (r) => (r.solids && r.solids.cone ? sig(r.solids.cone.depositFraction * 100) : '')],
     ['Second draft tube net flow (m3/h, + up)', (r) => (r.g.tubes[1] ? sig(r.hydro.tubeFlows[1] * 3600) : '')],
     ['Solids inside second draft tube (x feed)', (r) => (r.solids && r.solids.tubes && r.solids.tubes[1] ? sig(r.solids.tubes[1].mean) : '')],
@@ -185,6 +194,7 @@
       ['Tank bottom', 'cone adds a cone from its bottom opening up to the wall at the cone angle; every height is then measured from the bottom of the cone.'],
       ['Outlet location', 'cone puts the outlet at the cone\'s bottom opening (its height is ignored); only with a cone bottom, and only one outlet.'],
       ['Impellers on shaft', '0 runs the tank with no agitator: only the feed and discharge move the liquid.'],
+      ['Particle sizes', 'distribution uses Size 1 to Size 5 and their shares (mass % of the feed solids, scaled to 100%; a zero share leaves a size out) instead of Particle size. Results then include the partition of each size between the outlets and the cut sizes.'],
     ];
     const wg = XLSX.utils.aoa_to_sheet(guide);
     wg['!cols'] = [{ wch: 40 }, { wch: 70 }, { wch: 16 }];

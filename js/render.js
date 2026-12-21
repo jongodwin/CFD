@@ -290,7 +290,13 @@
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     let xt;
-    if (opt.xLog) { xt = []; for (let e = Math.ceil(x0 - 1e-9); e <= x1 + 1e-9; e++) xt.push(Math.pow(10, e)); if (xt.length > 7) xt = xt.filter((_, q) => q % 2 === 0); }
+    if (opt.xLog) {
+      // decades, or 1-2-5 steps when the range spans less than about two decades
+      xt = [];
+      const steps = x1 - x0 < 2.2 ? [1, 2, 5] : [1];
+      for (let e = Math.floor(x0) - 1; e <= Math.ceil(x1) + 1; e++) for (const m of steps) { const v = m * Math.pow(10, e), lv = Math.log10(v); if (lv >= x0 - 1e-9 && lv <= x1 + 1e-9) xt.push(v); }
+      if (xt.length > 7) xt = xt.filter((_, q) => q % 2 === 0);
+    }
     else xt = niceTicks(opt.xMin, opt.xMax, W < 420 ? 4 : 6);
     for (const v of xt) {
       ctx.strokeStyle = ink3; ctx.beginPath(); ctx.moveTo(Math.round(PX(v)) + 0.5, H - pad.b); ctx.lineTo(Math.round(PX(v)) + 0.5, H - pad.b + 4); ctx.stroke();
@@ -314,6 +320,12 @@
       ctx.stroke();
     }
     ctx.setLineDash([]);
+    // point markers for series with few points (each a measured value, not an interpolation)
+    for (const s of opt.series) {
+      if (!s.markers) continue;
+      ctx.fillStyle = css(s.color); ctx.strokeStyle = css('--surface'); ctx.lineWidth = 2;
+      for (let q = 0; q < s.x.length; q++) { ctx.beginPath(); ctx.arc(PX(s.x[q]), PY(s.y[q]), 4.5, 0, 7); ctx.fill(); ctx.stroke(); }
+    }
     if (hover) {
       ctx.strokeStyle = ink3; ctx.lineWidth = 1;
       ctx.beginPath();

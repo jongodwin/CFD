@@ -291,25 +291,35 @@
   }
 
   // ---------- particle settling correlations
-  function settling(g) {
-    const p = g.p, d = p.dp * 1e-6, rhoS = p.rhoS, rhoL = g.rho, x = Math.min(0.7, Math.max(0, p.wt / 100));
-    const out = { d, x, active: x > 0 && d > 0 && rhoS !== rhoL };
-    out.cv = x / rhoS / (x / rhoS + (1 - x) / rhoL);
-    const dRho = rhoS - rhoL;
-    out.dRho = dRho;
-    let vt = (GRAV * Math.abs(dRho) * d * d) / (18 * g.mu); // Stokes start
+  // terminal settling velocity (Schiller-Naumann drag), particle Reynolds number and Richardson-Zaki exponent
+  function terminal(d, dRho, rhoL, mu) {
+    let vt = (GRAV * Math.abs(dRho) * d * d) / (18 * mu); // Stokes start
     for (let it = 0; it < 60; it++) {
-      const re = Math.max((rhoL * vt * d) / g.mu, 1e-12);
+      const re = Math.max((rhoL * vt * d) / mu, 1e-12);
       const cd = re < 1000 ? (24 / re) * (1 + 0.15 * Math.pow(re, 0.687)) : 0.44;
       const vNew = Math.sqrt((4 * GRAV * Math.abs(dRho) * d) / (3 * cd * rhoL));
       if (Math.abs(vNew - vt) < 1e-10 * vt) { vt = vNew; break; }
       vt = 0.5 * (vt + vNew);
     }
-    out.vt = vt * Math.sign(dRho); // positive = sinks
-    out.ReP = (rhoL * vt * d) / g.mu;
-    out.nRZ = (2.35 * (2 + 0.175 * Math.pow(out.ReP, 0.75))) / (1 + 0.175 * Math.pow(out.ReP, 0.75));
-    out.vHind = out.vt * Math.pow(1 - out.cv, out.nRZ);
-    out.settleTime = out.vHind > 0 ? g.H / out.vHind : Infinity;
+    const ReP = (rhoL * vt * d) / mu;
+    return { vt: vt * Math.sign(dRho), ReP, nRZ: (2.35 * (2 + 0.175 * Math.pow(ReP, 0.75))) / (1 + 0.175 * Math.pow(ReP, 0.75)) };
+  }
+
+  function settling(g) {
+    const p = g.p, rhoS = p.rhoS, rhoL = g.rho, x = Math.min(0.7, Math.max(0, p.wt / 100));
+    const out = { x, active: x > 0 && g.psd.length > 0 && rhoS !== rhoL, psd: g.psd.length > 1 };
+    out.cv = x / rhoS / (x / rhoS + (1 - x) / rhoL);
+    const dRho = rhoS - rhoL;
+    out.dRho = dRho;
+    // size classes (finest first), each with its share of the feed solids volume
+    out.classes = g.psd.map(({ d, w }) => Object.assign({ d, w, cv: out.cv * w }, terminal(d, dRho, rhoL, g.mu)));
+    out.classes.forEach((cl) => { cl.vHind = cl.vt * Math.pow(1 - out.cv, cl.nRZ); });
+    const fine = out.classes[0], coarse = out.classes[out.classes.length - 1];
+    // single figures describe the coarsest size (it sets settling, beds and deposits); a distribution also has ranges
+    out.d = coarse.d; out.vt = coarse.vt; out.ReP = coarse.ReP; out.nRZ = coarse.nRZ; out.vHind = coarse.vHind;
+    out.settleTime = fine.vHind > 0 ? g.H / fine.vHind : Infinity; // until the finest size has settled
+    out.settleTimeCoarse = coarse.vHind > 0 ? g.H / coarse.vHind : Infinity;
+    out.dMean = g.dMean;
     // Zwietering just-suspended speed (computed once in derive, where it can also set the speed)
     out.S = g.js.S;
     out.Njs = g.js.Njs;
@@ -334,10 +344,15 @@
     const V = volumes(f), Dc = new Float64Array(N);
     for (let c = 0; c < N; c++) Dc[c] = f.nut[c] / SC_T + 1e-9;
     const cont = g.Q > 0, cRef = st.cv;
-    const cv = new Float64Array(N).fill(cRef), cOld = new Float64Array(N), slip = new Float64Array(N + Nr), hSlip = new Float64Array(N + Nr), rhs = new Float64Array(N);
+    // one concentration field per size class; settling of each is hindered by, and packing limited by, the total
+    const classes = st.classes, K = classes.length;
+    const ck = classes.map((cl) => new Float64Array(N).fill(cl.cv)), nk = classes.map(() => new Float64Array(N));
+    const cv = new Float64Array(N).fill(cRef), slip = new Float64Array(N + Nr), hSlip = new Float64Array(N + Nr), rhs = new Float64Array(N);
+    const sumClasses = (src, dst) => { dst.fill(0); for (const a of src) for (let c = 0; c < N; c++) dst[c] += a[c]; };
     let vol = 0;
     for (let c = 0; c < N; c++) vol += V[c];
     const nOut = g.outlets.length, fk = new Float64Array(nOut), coneOut = g.outlets.some((o) => o.loc === 'cone');
+    const fkK = classes.map(() => new Float64Array(nOut)), finK = new Float64Array(K), closeK = new Float64Array(K).fill(1);
     const tSettle = g.H / st.vt, MAX_IT = 600, RES_TOL = 2e-4, CLOSE_TOL = 2e-3;
     // packing factor on settling into the cell below: 1 when it has room, falling to 0 at packing;
     // RAMP is the width of the transition
@@ -346,52 +361,61 @@
     let dtp = Math.min(hy.tCirc, tSettle), resPrev = Infinity, res = Infinity, closure = 1, fin = 0, it = 0, converged = false, rejects = 0;
     while (it < MAX_IT && dtp > dtMin) {
       it++;
-      for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
-        const up = j * Nr + i;
-        hSlip[up] = st.vt * Math.pow(Math.max(0, 1 - cv[up]), st.nRZ); // hindered settling velocity
-        slip[up] = hSlip[up] * room(cv[up - Nr]);
+      for (let k = 0; k < K; k++) {
+        const cl = classes[k], c_k = ck[k];
+        for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
+          const up = j * Nr + i;
+          hSlip[up] = cl.vt * Math.pow(Math.max(0, 1 - cv[up]), cl.nRZ); // hindered settling velocity of this size
+          slip[up] = hSlip[up] * room(cv[up - Nr]);
+        }
+        if (coneOut) for (let i = 0; i < g.cone.nOut; i++) slip[i] = cl.vt * Math.pow(Math.max(0, 1 - cv[i]), cl.nRZ);
+        // solids landing on a cone wall or ring top steeper than the angle of repose slide inward, cell by cell
+        const slides = g.slides.length ? g.slides.map(([from, to, i]) => [from, to, hSlip[from] * room(cv[to]) * rc[i] * g.dr]) : null;
+        const op = buildOperator(f, Dc, slip, slides), b = op.b, wd = 2 * b + 1;
+        finK[k] = 0;
+        for (let c = 0; c < N; c++) {
+          finK[k] += op.src[c] * cl.cv;
+          op.ab[c * wd + b] += V[c] / dtp;
+          rhs[c] = (V[c] / dtp) * c_k[c] + op.src[c] * cl.cv;
+        }
+        // Newton linearisation of the packing factor in the concentration of the cell below, so a step
+        // cannot overfill a cell: the settling flux falls by G per unit rise in c_below (keeps an M-matrix)
+        for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
+          const up = j * Nr + i, lo = up - Nr, x = (C_MAX - cv[lo]) / RAMP;
+          if (x <= 0 || x >= 1 || (g.solid && (g.solid[up] || g.solid[lo]))) continue;
+          const G = (hSlip[up] / RAMP) * rc[i] * g.dr * c_k[up];
+          if (G <= 0) continue;
+          op.ab[lo * wd + b] += G; rhs[lo] += G * c_k[lo];
+          op.ab[up * wd] -= G; rhs[up] -= G * c_k[lo];
+        }
+        bandLU(op.ab, N, b);
+        bandSolve(op.ab, N, b, rhs);
+        const nv = nk[k];
+        for (let c = 0; c < N; c++) nv[c] = Math.max(rhs[c], 0);
+        fkK[k].fill(0);
+        for (const o of op.outlets) fkK[k][o[2]] += o[1] * nv[o[0]];
       }
-      if (coneOut) for (let i = 0; i < g.cone.nOut; i++) slip[i] = st.vt * Math.pow(Math.max(0, 1 - cv[i]), st.nRZ);
-      // solids landing on a cone wall or ring top steeper than the angle of repose slide inward, cell by cell
-      const slides = g.slides.length ? g.slides.map(([from, to, i]) => [from, to, hSlip[from] * room(cv[to]) * rc[i] * g.dr]) : null;
-      const op = buildOperator(f, Dc, slip, slides), b = op.b, wd = 2 * b + 1;
-      fin = 0;
-      for (let c = 0; c < N; c++) {
-        fin += op.src[c] * cRef;
-        op.ab[c * wd + b] += V[c] / dtp;
-        rhs[c] = (V[c] / dtp) * cv[c] + op.src[c] * cRef;
-      }
-      // Newton linearisation of the packing factor in the concentration of the cell below, so a step
-      // cannot overfill a cell: the settling flux falls by G per unit rise in c_below (keeps an M-matrix)
-      for (let j = 1; j < Nz; j++) for (let i = 0; i < Nr; i++) {
-        const up = j * Nr + i, lo = up - Nr, x = (C_MAX - cv[lo]) / RAMP;
-        if (x <= 0 || x >= 1 || (g.solid && (g.solid[up] || g.solid[lo]))) continue;
-        const G = (hSlip[up] / RAMP) * rc[i] * g.dr * cv[up];
-        if (G <= 0) continue;
-        op.ab[lo * wd + b] += G; rhs[lo] += G * cv[lo];
-        op.ab[up * wd] -= G; rhs[up] -= G * cv[lo];
-      }
-      bandLU(op.ab, N, b);
-      bandSolve(op.ab, N, b, rhs);
-      let cMaxNew = 0;
-      for (let c = 0; c < N; c++) if (rhs[c] > cMaxNew) cMaxNew = rhs[c];
       // reject a step that overfills a cell and retry with a shorter one
+      let cMaxNew = 0;
+      for (let c = 0; c < N; c++) { let t = 0; for (let k = 0; k < K; k++) t += nk[k][c]; if (t > cMaxNew) cMaxNew = t; }
       if (cMaxNew > 1.05 * C_MAX) { dtp *= 0.3; rejects++; continue; }
-      cOld.set(cv);
       let dm = 0;
-      for (let c = 0; c < N; c++) {
-        const nv = Math.max(rhs[c], 0);
-        dm += V[c] * Math.abs(nv - cOld[c]);
-        cv[c] = nv;
-      }
+      for (let k = 0; k < K; k++) { const a = ck[k], b2 = nk[k]; for (let c = 0; c < N; c++) dm += V[c] * Math.abs(b2[c] - a[c]); a.set(b2); }
+      sumClasses(ck, cv);
+      fin = 0; fk.fill(0);
       let fo = 0;
-      fk.fill(0);
-      for (const o of op.outlets) { const q = o[1] * cv[o[0]]; fo += q; fk[o[2]] += q; }
+      for (let k = 0; k < K; k++) {
+        fin += finK[k];
+        let fok = 0;
+        for (let o = 0; o < nOut; o++) { fk[o] += fkK[k][o]; fok += fkK[k][o]; }
+        fo += fok;
+        closeK[k] = cont && finK[k] > 0 ? fok / finK[k] : 1;
+      }
       // residual: how fast solids are still being redistributed, relative to the feed rate (or, in batch, the settling turnover)
       res = dm / dtp / (cont ? fin : (vol * cRef) / tSettle);
       closure = cont ? fo / fin : 1;
       if (hooks.trace) hooks.trace({ it, dtp, res, closure, cMax: cMaxNew, rejects });
-      if (it > 3 && res < RES_TOL && Math.abs(closure - 1) < CLOSE_TOL) { converged = true; break; }
+      if (it > 3 && res < RES_TOL && closeK.every((x) => Math.abs(x - 1) < CLOSE_TOL)) { converged = true; break; }
       // grow the step while the residual falls or holds steady (a bed still filling); shrink it if the residual jumps
       const ratio = resPrev / res;
       dtp = Math.min(1e10, dtp * (ratio >= 0.8 ? Math.min(3, Math.max(1.25, ratio)) : Math.max(0.5, ratio)));
@@ -456,10 +480,51 @@
       });
       if (ring.packedOnTop) ring.deposit = true;
     }
+    // ---- each size class: its hold-up, axial profile and how it leaves through each outlet
+    const sizes = classes.map((cl, k) => {
+      let m = 0;
+      for (let c = 0; c < N; c++) m += ck[k][c] * V[c];
+      const prof_k = new Float64Array(Nz);
+      for (let j = 0; j < Nz; j++) {
+        let s2 = 0, a = 0;
+        for (let i = 0; i < Nr; i++) { const c = j * Nr + i; if (g.solid && g.solid[c]) continue; s2 += ck[k][c] * rc[i]; a += rc[i]; }
+        prof_k[j] = a > 0 && cl.cv > 0 ? s2 / a / cl.cv : 0;
+      }
+      const out = fkK[k].reduce((a, b) => a + b, 0);
+      return {
+        d: cl.d, w: cl.w, vt: cl.vt, accumulation: m / vol / cl.cv, profile: prof_k, closure: closeK[k],
+        outlets: g.outlets.map((o, q) => ({ share: out > 0 ? fkK[k][q] / out : NaN, ratio: finK[k] > 0 ? fkK[k][q] / (o.frac * finK[k]) : NaN })),
+      };
+    });
+    // partition curve: the share of each size reporting to the outlet that takes the coarse solids, against
+    // that outlet's share of the liquid (the water split, which the finest solids follow)
+    let partition = null;
+    if (cont && nOut === 2) {
+      const p1 = sizes.map((z) => z.outlets[0].share);
+      const coarse = p1[p1.length - 1] >= p1[0] ? 0 : 1;
+      const P = sizes.map((z) => z.outlets[coarse].share), Rf = g.outlets[coarse].frac;
+      const Pc = P.map((x) => Math.min(1, Math.max(0, (x - Rf) / (1 - Rf))));
+      const logD = sizes.map((z) => Math.log(z.d));
+      // size at which a curve crosses a level, interpolated in log(size); null if it does not cross
+      const cut = (Y, level) => {
+        for (let k = 0; k + 1 < Y.length; k++) {
+          const a = Y[k] - level, b = Y[k + 1] - level;
+          if (a === 0) return sizes[k].d;
+          if (a * b < 0) return Math.exp(logD[k] + (a / (a - b)) * (logD[k + 1] - logD[k]));
+        }
+        return Y.length && Y[Y.length - 1] === level ? sizes[Y.length - 1].d : null;
+      };
+      const d50 = cut(P, 0.5), d50c = cut(Pc, 0.5), d25c = cut(Pc, 0.25), d75c = cut(Pc, 0.75);
+      partition = {
+        coarse, outlet: g.outlets[coarse], other: g.outlets[1 - coarse], sizes: sizes.map((z) => z.d), P, Pc, Rf, d50, d50c, d25c, d75c,
+        imperfection: d25c && d75c && d50c ? (d75c - d25c) / (2 * d50c) : null,
+        below: P.every((x) => x > 0.5), above: P.every((x) => x < 0.5),
+      };
+    }
     const tubes = g.tubes.map((t) => ({ mean: zoneMean((i, j) => i < t.iw && j >= t.jw0 && j < t.jw1) }));
     tube = tubes[0] || null;
     return {
-      ring, tube, tubes, cone: g.cone ? coneWall(f, st, cv, cRef) : null,
+      ring, tube, tubes, cone: g.cone ? coneWall(f, st, cv, cRef) : null, sizes, partition,
       cv, cRef, refIsFeed: cont, cPack: C_MAX, profile: prof, cloudHeight: Math.min(1, cloud),
       mean, accumulation: mean / cRef, inventoryKg: mean * g.V * st.rhoS,
       solidsResTime: cont ? (mean * g.V) / (g.Q * cRef) : null,
@@ -524,7 +589,7 @@
   function suspensionState(st, sol, hy, noAgitator) {
     if (!st.active) return { level: 'none', label: 'No solids' };
     if (st.vt <= 0) return { level: 'ok', label: 'Buoyant or neutrally buoyant particles: no settling' };
-    if (hy && st.settleTime > 150 * hy.tCirc) return { level: 'good', label: 'Slow-settling particles: carried with the liquid' };
+    if (hy && st.settleTimeCoarse > 150 * hy.tCirc) return { level: 'good', label: 'Slow-settling particles: carried with the liquid' };
     if (sol && sol.bedAtImpeller) return { level: 'critical', label: 'Settled bed buries the impeller at steady state' };
     if (sol && sol.bedFraction > 0.005) return { level: 'critical', label: 'Settled bed builds up at steady state' };
     if (noAgitator) {

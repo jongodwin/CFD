@@ -13,7 +13,7 @@
   --is-dark: 0;
   --bg: #f3f5f8; --surface: #ffffff; --surface-2: #e9edf2; --plot-bg: #fbfcfe;
   --ink: #121a23; --ink-2: #47525f; --ink-3: #6f7a88; --line: #d8dee6;
-  --accent: #1f6fd0; --accent-ink: #ffffff; --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-ref: #6f7a88;
+  --accent: #1f6fd0; --accent-ink: #ffffff; --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100; --series-5: #e87ba4; --series-ref: #6f7a88;
   --good: #14804f; --warn: #a36500; --crit: #c23434;
   --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-display: "Space Grotesk", "IBM Plex Sans", system-ui, sans-serif;
@@ -23,14 +23,14 @@
   --is-dark: 1; color-scheme: dark;
   --bg: #0e1319; --surface: #161d26; --surface-2: #202a35; --plot-bg: #121921;
   --ink: #e8edf3; --ink-2: #b4becb; --ink-3: #8491a0; --line: #2a3542;
-  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-ref: #8491a0;
+  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-ref: #8491a0;
   --good: #45c08b; --warn: #e0a233; --crit: #f07070;
 } }
 :root[data-theme="dark"] {
   --is-dark: 1; color-scheme: dark;
   --bg: #0e1319; --surface: #161d26; --surface-2: #202a35; --plot-bg: #121921;
   --ink: #e8edf3; --ink-2: #b4becb; --ink-3: #8491a0; --line: #2a3542;
-  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-ref: #8491a0;
+  --accent: #4a94ea; --accent-ink: #07111d; --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500; --series-5: #d55181; --series-ref: #8491a0;
   --good: #45c08b; --warn: #e0a233; --crit: #f07070;
 }
 * { box-sizing: border-box; }
@@ -76,6 +76,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 #bTable td.err { color: var(--crit); }
 button.link { background: none; border: 0; padding: 2px 0; color: var(--accent); font-weight: 500; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
 #defaultsMsg { font-size: 12px; color: var(--ink-2); }
+#psdBlock { display: flex; flex-direction: column; gap: 12px; }
+#psdBlock .lede { margin: 0; color: var(--ink-2); max-width: 75ch; }
+.partfig { max-width: 640px; }
+#tblPsd td:first-child, #tblPsd th { white-space: nowrap; }
 #defaultsMsg.bad { color: var(--crit); }
 #stale { font-size: 12px; color: var(--warn); }
 
@@ -107,6 +111,8 @@ figcaption b { color: var(--ink); font-weight: 600; display: block; font-size: 1
 .legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid var(--series-1); vertical-align: middle; margin-right: 6px; }
 .legend i.ref { border-top: 2px dashed var(--series-ref); }
 .legend i.s2 { border-top-color: var(--series-2); } .legend i.s3 { border-top-color: var(--series-3); }
+.legend i.s4 { border-top-color: var(--series-4); } .legend i.s5 { border-top-color: var(--series-5); }
+.legend i.dot { width: 9px; height: 9px; border: 0; border-radius: 50%; background: var(--series-1); }
 .rail .hint { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--ink-3); }
 .tblwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
@@ -190,6 +196,16 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
           </figure>
           <div class="tblwrap"><table id="tblSol"></table></div>
         </div>
+        <div id="psdBlock" hidden>
+          <h3>Size classification</h3>
+          <p class="lede" id="psdVerdict"></p>
+          <figure id="figPart" class="partfig">
+            <div class="legend" id="legP"></div>
+            <canvas id="chP"></canvas>
+            <figcaption><b>Partition curve</b>Share of each particle size leaving through the outlet that takes the coarse solids. The water split is that outlet's share of the liquid, which the finest solids follow; the corrected curve takes those out.</figcaption>
+          </figure>
+          <div class="tblwrap"><table id="tblPsd"></table></div>
+        </div>
       </section>
 
       <section id="secBatch">
@@ -218,6 +234,7 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
             <li><b>Cone bottom.</b> The cone runs from its bottom opening up to the tank wall at the set angle, and every height is measured from the bottom of the cone. The region outside it is solid cells in a staircase, held to zero flow like the deflector ring. Solids slide down the cone toward the opening when it is steeper than the angle of repose, and settle on it otherwise. An outlet at the cone bottom draws liquid through the opening, and solids also settle out through it at their hindered settling velocity. Baffles act only in the cylindrical part. The just-suspended correlation is for flat bottoms.</li>
             <li><b>No agitator.</b> With no impellers, only the feed and discharge move the liquid; power, pumping and the just-suspended speed are not reported.</li>
             <li><b>Second draft tube.</b> Both tubes are concentric with the shaft, since the model is axisymmetric, and their diameters must differ by at least two grid cells where their heights overlap. Either can be a stilling well.</li>
+            <li><b>Particle size distribution.</b> Up to five size classes, each with its own settling velocity and its own concentration field. Each class's settling is hindered by the total solids concentration (Richardson–Zaki with that class's exponent) and the packing limit applies to the total, which couples the classes; the steady state requires every class to balance on its own. The partition curve is the share of each size leaving through the outlet that takes the coarse solids; the corrected curve is (P − Rf)/(1 − Rf), with Rf that outlet's share of the liquid. With five sizes the cut sizes come from interpolation between them, in log size. The just-suspended speed uses the mass-mean size; the ring and cone deposit checks use the coarsest.</li>
             <li><b>Feed and outlets.</b> In an axisymmetric model the feed is a ring at the liquid surface and each discharge is a slot around the side wall, so feed-jet momentum is understated. With two outlets the flow split is imposed as fixed outflow rates, as with a pump or control valve on each line; an outlet whose height equals the liquid level acts as an overflow. The combined RTD is the flow-weighted mix of the two outlet streams.</li>
             <li><b>RTD and age.</b> A tracer step is transported on the frozen mean flow with turbulent diffusivity ν<sub>t</sub>/0.8 (first-order upwind, implicit in time). The mean of the simulated distribution is checked against V/Q.</li>
             <li><b>Solids.</b> Particles are not tracked. Terminal velocity uses Schiller–Naumann drag and hindered settling uses Richardson–Zaki. The concentration field is a drift-flux balance: settling against turbulent dispersion and transport by the liquid. With through-flow the input is the feed slurry concentration and the result is the long-term steady state: the tank inventory and any settled bed grow or shrink until the discharge carries exactly the feed solids, a balance the app reports. With no through-flow the input is the tank's loading. Settling stops as cells approach packing (60 vol %), which is how a bed forms. Solids and the bed do not feed back on the liquid flow, so a bed that reaches an impeller is flagged rather than modelled. The just-suspended speed is Zwietering's correlation at the feed concentration, with a geometry constant S estimated from impeller type, D/T and clearance; with dual impellers it uses the lower impeller.</li>
