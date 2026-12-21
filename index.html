@@ -74,6 +74,8 @@ button.ghost { background: transparent; }
 #bStatus { margin: 0; font-size: 13px; }
 button:disabled { opacity: 0.5; cursor: default; }
 #bTable td.err { color: var(--crit); }
+#bTable td.acts { white-space: nowrap; }
+#bTable td.acts button + button { margin-left: 12px; }
 button.link { background: none; border: 0; padding: 2px 0; color: var(--accent); font-weight: 500; font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
 #defaultsMsg { font-size: 12px; color: var(--ink-2); }
 #psdBlock { display: flex; flex-direction: column; gap: 12px; }
@@ -210,7 +212,7 @@ details ul { margin: 10px 0 2px; padding-left: 18px; color: var(--ink-2); max-wi
 
       <section id="secBatch">
         <h2>Batch runs from a spreadsheet</h2>
-        <p class="lede">Put a different case in each row of a spreadsheet and run them all. The template has a column for every input and example rows; blank cells take the inputs on the left. Results are written into the same rows, in the columns from “Status” on, and you save the spreadsheet with them.</p>
+        <p class="lede">Put a different case in each row of a spreadsheet and run them all. The template has a column for every input and example rows; blank cells take the inputs that are on the left when you open the spreadsheet. Results are written into the same rows, in the columns from “Status” on, and you save the spreadsheet with them. Each scenario can also be run on its own, or its inputs loaded into the form to adjust.</p>
         <div class="batchbar">
           <button type="button" id="bTemplate">Save template (.xlsx)</button>
           <button type="button" id="bOpen">Open spreadsheet…</button>

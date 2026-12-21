@@ -24,13 +24,17 @@ rows, and result columns from **Status** on, plus an **Inputs guide** sheet. Put
 blank input cells take the base case. To run it:
 
 - **In the app:** *Batch runs from a spreadsheet* → *Open spreadsheet…* → *Run all rows* →
-  *Save spreadsheet with results*. Blank cells take the inputs currently in the form. *View* shows
-  any finished row in the full results panels.
+  *Save spreadsheet with results*. Blank cells take the inputs that were in the form when the spreadsheet
+  was opened (reopen it to change that base case). Each row also
+  has *Run* (solve that scenario alone and show it), *Load inputs* (copy its inputs into the form to
+  adjust and run) and, once solved, *View*. Scenario numbers (*No.*) count the runs below the header
+  from 1, the same numbering as `--row` below and in `model3d/build_tank.py`.
 - **From the command line** (needs `npm install` once):
 
   ```
   node batch/run-batch.js batch/variability-runs.xlsx                  # results written into the file
   node batch/run-batch.js runs.xlsx --out runs-results.xlsx            # leave the input file unchanged
+  node batch/run-batch.js runs.xlsx --row 3                            # scenario 3 only (or --row 1,4 or --row 2-5)
   node batch/run-batch.js --template my-runs.xlsx                      # a fresh template
   ```
 

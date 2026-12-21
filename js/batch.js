@@ -182,7 +182,8 @@
     const guide = [
       ['How to use'],
       ['Each row of the Runs sheet below the header is one run. Put different values in the rows to vary the inputs.'],
-      ['A blank input cell takes the base case: the inputs showing in the app (or the built-in defaults when run from the command line).'],
+      ['A blank input cell takes the base case: the inputs in the app\'s form when the spreadsheet is opened (or the built-in defaults when run from the command line).'],
+      ['Scenarios are numbered from 1 for the first row below the header. The app can run one scenario on its own or load its inputs into the form; the command line takes --row N.'],
       ['Results are written into the columns to the right of the inputs, in the same row, starting at "Status". Leave the header row as it is.'],
       ['Columns you do not need can be deleted; their inputs then come from the base case.'],
       [],

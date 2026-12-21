@@ -650,55 +650,76 @@
     const t = $('bTable');
     t.textContent = '';
     const thead = t.createTHead().insertRow();
-    for (const h of ['Row', 'Run', 'Status', ...BT_COLS.map((c) => c[1]), '']) { const th = document.createElement('th'); th.textContent = h; thead.appendChild(th); }
+    for (const h of ['No.', 'Row', 'Run', 'Status', ...BT_COLS.map((c) => c[1]), '']) { const th = document.createElement('th'); th.textContent = h; thead.appendChild(th); }
     const tb = t.createTBody();
     batch.parsed.runs.forEach((run, k) => {
       const tr = tb.insertRow(), done = batch.rows[k], vals = done ? done.values : null;
       const cell = (text, num) => { const td = tr.insertCell(); td.textContent = text == null ? '' : String(text); if (num) td.className = 'n'; return td; };
-      cell(run.row + 1, true); cell(run.name);
-      const st = cell(vals ? (vals[0] === 'error' ? 'Error: ' + vals[1] : vals[0]) : batch.current === k ? 'running…' : run.error ? 'Error: ' + run.error : 'waiting');
-      if (vals && vals[0] === 'error') st.className = 'err';
+      cell(k + 1, true); cell(run.row + 1, true); cell(run.name);
+      const st = cell(batch.current === k ? 'running…' : vals ? (vals[0] === 'error' ? 'Error: ' + vals[1] : vals[0]) : run.error ? 'Error: ' + run.error : 'waiting');
+      if (vals && vals[0] === 'error' && batch.current !== k) st.className = 'err';
       for (const [h] of BT_COLS) cell(vals ? vals[colIdx(h)] : '', h !== 'Suspension state');
+      // actions: solve just this scenario, copy its inputs into the form, show its results
       const td = tr.insertCell();
-      if (done && done.r) {
+      td.className = 'acts';
+      const action = (text, title, fn, disabled) => {
         const btn = document.createElement('button');
-        btn.type = 'button'; btn.className = 'link'; btn.textContent = 'View';
-        btn.addEventListener('click', () => {
-          result = done.r; renderAll();
-          $('statusText').innerHTML = solvedText(done.r);
-          $('statusText').prepend(`Showing batch row ${run.row + 1}${run.name ? ' (' + run.name + ')' : ''} · `);
-          window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-        });
+        btn.type = 'button'; btn.className = 'link'; btn.textContent = text; btn.title = title; btn.disabled = !!disabled;
+        btn.addEventListener('click', fn);
         td.appendChild(btn);
-      }
+      };
+      action('Run', `Run scenario ${k + 1} only`, () => runBatch(k), busy || running);
+      action('Load inputs', `Put scenario ${k + 1}'s inputs into the form`, () => loadScenario(k), busy);
+      if (done && done.r) action('View', `Show scenario ${k + 1}'s results above`, () => showScenario(k), false);
     });
+  }
+  function showScenario(k) {
+    const run = batch.parsed.runs[k], done = batch.rows[k];
+    result = done.r; renderAll();
+    $('statusText').innerHTML = solvedText(done.r);
+    $('statusText').prepend(`Showing scenario ${k + 1}${run.name ? ' (' + run.name + ')' : ''} · `);
+    window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+  // copy one scenario's inputs into the form: exactly what Run uses, blank cells from the base case
+  function loadScenario(k) {
+    const run = B.readRuns(batch.sheet.aoa, batch.base).runs[k];
+    if (!run) return;
+    setForm(Object.assign({}, C.DEFAULTS, run.params));
+    markStale();
+    const label = `scenario ${k + 1}${run.name ? ' (' + run.name + ')' : ''}`;
+    batchMsg(run.error ? `Loaded ${label} into the form, except cells that could not be read: ${run.error}` : `Loaded ${label} into the form. Change any input, then press Run simulation.`, !!run.error);
+    window.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
   async function openBatchFile(file) {
     if (!XL()) { batchMsg('The spreadsheet reader did not load. Check the internet connection and reload the page.', true); return; }
     try {
       const wb = XL().read(await file.arrayBuffer(), { type: 'array' });
       const sheet = B.runsSheet(XL(), wb);
-      let base; try { base = readForm(); } catch (e) { base = C.DEFAULTS; }
+      // the base case for blank cells is the form as it stands now, kept fixed for this spreadsheet
+      let base, formOk = true;
+      try { base = readForm(); C.derive(base); } catch (e) { base = Object.assign({}, C.DEFAULTS); formOk = false; }
       const parsed = B.readRuns(sheet.aoa, base);
       if (!parsed.runs.length) throw new Error('The sheet has a header row but no runs below it.');
-      batch = { fileName: file.name, wb, sheet, parsed, rows: [], running: false, stop: false, current: -1 };
-      batchMsg(`${parsed.runs.length} run${parsed.runs.length === 1 ? '' : 's'} in sheet "${sheet.name}" of ${file.name}. Blank cells take the inputs on the left.`);
+      batch = { fileName: file.name, wb, sheet, parsed, base, rows: [], running: false, stop: false, current: -1 };
+      batchMsg(`${parsed.runs.length} scenario${parsed.runs.length === 1 ? '' : 's'} in sheet "${sheet.name}" of ${file.name}. Blank cells take ${formOk ? 'the inputs that were in the form when you opened it' : 'the built-in defaults, since the form had an invalid input'}; reopen the file to change that.`);
     } catch (e) { batch = null; batchMsg(e.message, true); }
     renderBatch();
   }
-  async function runBatch() {
+  // run every scenario, or only scenario number only + 1
+  async function runBatch(only) {
     if (!batch) return;
     if (batch.running) { batch.stop = true; return; }
     if (running) return;
-    let base;
-    try { base = readForm(); } catch (e) { batchMsg('Fix the inputs on the left first, since blank cells take them. ' + e.message, true); return; }
-    batch.parsed = B.readRuns(batch.sheet.aoa, base);
-    batch.rows = []; batch.running = true; batch.stop = false; running = true;
+    const single = Number.isInteger(only);
+    batch.parsed = B.readRuns(batch.sheet.aoa, batch.base);
+    const runs = batch.parsed.runs, picks = single ? [only] : runs.map((_, k) => k);
+    if (!single) batch.rows = [];
+    batch.running = true; batch.stop = false; running = true;
     renderBatch();
-    const runs = batch.parsed.runs, n = runs.length;
-    let failed = 0, done = 0;
-    for (let k = 0; k < n && !batch.stop; k++) {
-      const run = runs[k], label = `Run ${k + 1} of ${n}${run.name ? ` (${run.name})` : ''}`;
+    let failed = 0, done = 0, last = null;
+    for (const k of picks) {
+      if (batch.stop) break;
+      const run = runs[k], label = single ? `Scenario ${k + 1}${run.name ? ` (${run.name})` : ''}` : `Run ${k + 1} of ${runs.length}${run.name ? ` (${run.name})` : ''}`;
       batch.current = k; renderBatch();
       let values, r = null;
       if (run.error) values = B.summarize(null, run.error);
@@ -716,15 +737,23 @@
       done++;
       B.writeResults(XL(), batch.sheet.ws, batch.parsed, run, values);
       batch.rows[k] = { values, r };
+      last = k;
     }
     const stopped = batch.stop;
     batch.running = false; batch.current = -1; running = false;
     renderBatch();
-    batchMsg(`${stopped ? 'Stopped after' : 'Finished'} ${done} of ${n} runs${failed ? `, ${failed} with errors` : ''}. Save the spreadsheet to keep the results.`, false);
+    if (single) {
+      const run = runs[only], v = batch.rows[only] && batch.rows[only].values, label = `scenario ${only + 1}${run.name ? ` (${run.name})` : ''}`;
+      if (stopped || last !== only) batchMsg(`Stopped ${label}.`);
+      else if (v[0] === 'error') batchMsg(`${label[0].toUpperCase() + label.slice(1)} failed: ${v[1]}`, true);
+      else { batchMsg(`Finished ${label}; its results are shown above. Save the spreadsheet to keep them.`); showScenario(only); }
+      return;
+    }
+    batchMsg(`${stopped ? 'Stopped after' : 'Finished'} ${done} of ${runs.length} runs${failed ? `, ${failed} with errors` : ''}. Save the spreadsheet to keep the results.`, false);
   }
   $('bOpen').addEventListener('click', () => $('bFile').click());
   $('bFile').addEventListener('change', () => { const f = $('bFile').files[0]; $('bFile').value = ''; if (f) openBatchFile(f); });
-  $('bRun').addEventListener('click', runBatch);
+  $('bRun').addEventListener('click', () => runBatch());
   $('bTemplate').addEventListener('click', async () => {
     if (!XL()) { batchMsg('The spreadsheet writer did not load. Check the internet connection and reload the page.', true); return; }
     let base; try { base = readForm(); } catch (e) { base = C.DEFAULTS; }
